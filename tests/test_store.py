@@ -135,7 +135,7 @@ def test_agent_traces_survive_project_export_import(tmp_path, monkeypatch):
 def test_active_agent_run_imports_as_interrupted_without_lease(tmp_path, monkeypatch):
     monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "active-export"))
     forecast_id = _forecast_for_claim("source")
-    claim = store.claim_agent_task("source", forecast_id, "api", "agent-active", 15)
+    store.claim_agent_task("source", forecast_id, "api", "agent-active", 15)
     exported = store.project_history("source")
     store.import_project_history("restored", exported)
     imported_run = store.list_agent_runs("restored")[0]
