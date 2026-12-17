@@ -366,6 +366,7 @@ async function loadTeam() {
   clearSelect(roleSelect, "Choose invite role");
   option(roleSelect, "member", "Member · read-only");
   if (state.workspaceRole === "owner") option(roleSelect, "admin", "Admin · manage work");
+  roleSelect.value = "member";
   try {
     const [members, invites] = await Promise.all([
       api(`/v1/workspaces/${state.workspaceId}/members`),
