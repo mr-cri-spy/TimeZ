@@ -14,9 +14,15 @@ def _client(tmp_path):
 
 
 def _register_and_login(client, email="one@example.com"):
-    response = client.post("/v1/auth/register", json={"email": email, "password": "a-very-long-test-password"})
+    response = client.post(
+        "/v1/auth/register",
+        json={"email": email, "password": "a-very-long-test-password"},
+    )
     assert response.status_code == 201
-    token = client.post("/v1/auth/token", json={"email": email, "password": "a-very-long-test-password"})
+    token = client.post(
+        "/v1/auth/token",
+        json={"email": email, "password": "a-very-long-test-password"},
+    )
     assert token.status_code == 200
     return {"Authorization": f"Bearer {token.json()['access_token']}"}
 
@@ -30,7 +36,10 @@ def test_auth_workspace_and_tenant_scoped_projects(tmp_path):
         project = client.post(f"/v1/workspaces/{workspace_id}/projects",
                               json={"name": "TimeZ"}, headers=headers)
         assert project.status_code == 201
-        assert len(client.get(f"/v1/workspaces/{workspace_id}/projects", headers=headers).json()) == 1
+        projects = client.get(
+            f"/v1/workspaces/{workspace_id}/projects", headers=headers
+        ).json()
+        assert len(projects) == 1
 
 
 def test_workspace_isolation_and_auth_required(tmp_path):
@@ -46,7 +55,9 @@ def test_workspace_isolation_and_auth_required(tmp_path):
 def test_forecast_is_persisted_and_scoped_to_workspace(tmp_path):
     with _client(tmp_path) as client:
         headers = _register_and_login(client)
-        workspace = client.post("/v1/workspaces", json={"name": "Workspace"}, headers=headers).json()
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Workspace"}, headers=headers
+        ).json()
         project = client.post(f"/v1/workspaces/{workspace['id']}/projects",
                               json={"name": "Project"}, headers=headers).json()
         forecast = client.post(
