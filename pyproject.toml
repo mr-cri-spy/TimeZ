@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "timez-agent-intelligence"
+version = "0.1.0"
+description = "Portable agent skills and evidence-based task estimation"
+requires-python = ">=3.10"
+dependencies = []
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "bandit>=1.7"]
+[project.scripts]
+timez-estimate = "timez.cli:main"
+[tool.setuptools.packages.find]
+include = ["timez*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+[tool.ruff]
+line-length = 100
+target-version = "py310"
