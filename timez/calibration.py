@@ -1,7 +1,6 @@
 """Transparent, sample-aware calibration metrics; no model fitting is performed."""
 from __future__ import annotations
 
-from math import ceil
 from statistics import mean
 from typing import Any
 
