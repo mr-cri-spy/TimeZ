@@ -60,5 +60,5 @@ def test_retention_removes_actuals_linked_to_expired_forecast(tmp_path, monkeypa
     assert preview["forecasts_eligible"] == 1
     assert preview["actuals_eligible"] == 1
     deleted = store.retention_cleanup("demo", 30)
-    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1}
+    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1, "agent_runs_deleted": 0}
     assert store.project_history("demo")["actuals"] == []
