@@ -504,6 +504,8 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             )
         run_id_map: dict[str, str] = {}
         for item in agent_runs:
+            if not isinstance(item, dict):
+                raise ValueError("Agent run entry must be an object")
             source_run_id = item.get("source_run_id")
             if not isinstance(source_run_id, str) or not source_run_id or source_run_id in run_id_map:
                 raise ValueError("Each agent run requires a unique source_run_id")
@@ -550,8 +552,10 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                  finished_at, summary),
             )
         for item in agent_events:
+            if not isinstance(item, dict):
+                raise ValueError("Agent event entry must be an object")
             source_run_id = item.get("source_run_id")
-            if source_run_id not in run_id_map:
+            if not isinstance(source_run_id, str) or source_run_id not in run_id_map:
                 raise ValueError("Agent event references a run missing from this export")
             event_type = item.get("event_type")
             event_payload = item.get("payload")
