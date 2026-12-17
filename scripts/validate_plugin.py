@@ -41,7 +41,8 @@ def main() -> int:
         for folder in skills.iterdir():
             if folder.is_dir() and (folder / "SKILL.md").is_file():
                 text = (folder / "SKILL.md").read_text(encoding="utf-8")
-                if not text.startswith("---\n") or f"name: {folder.name}" not in text.split("---", 2)[1]:
+                frontmatter = text.split("---", 2)[1] if text.startswith("---\n") else ""
+                if f"name: {folder.name}" not in frontmatter:
                     errors.append(f"Invalid skill frontmatter: {folder.name}")
     if errors:
         print("\n".join(errors), file=sys.stderr)
