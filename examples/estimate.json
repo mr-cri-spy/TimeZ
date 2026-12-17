@@ -1,0 +1,28 @@
+{
+  "tasks": [
+    {
+      "name": "repository-discovery",
+      "optimistic_hours": 1,
+      "likely_hours": 2,
+      "pessimistic_hours": 4
+    },
+    {
+      "name": "implementation",
+      "optimistic_hours": 3,
+      "likely_hours": 6,
+      "pessimistic_hours": 12,
+      "risk": 0.4,
+      "uncertainty": 0.5,
+      "dependencies": ["repository-discovery"]
+    },
+    {
+      "name": "verification",
+      "optimistic_hours": 1,
+      "likely_hours": 2,
+      "pessimistic_hours": 5,
+      "risk": 0.2,
+      "uncertainty": 0.3,
+      "dependencies": ["implementation"]
+    }
+  ]
+}
