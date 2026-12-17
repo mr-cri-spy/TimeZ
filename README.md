@@ -5,9 +5,9 @@ TimeZ is an evidence-based intelligence layer for AI-assisted engineering. It co
 ## What TimeZ is
 
 - **Agent Plugin**: a distributable package using the Agent Plugins 1.0.0 layout.
-- **Skills**: reusable instructions under `skills/` that teach agents repeatable engineering workflows.
-- **MCP server**: callable tools that let agents estimate work and store/compare observed outcomes.
-- **Core library**: deterministic PERT estimation and local evidence storage.
+- **Skills**: reusable workflows under `skills/`.
+- **MCP server**: callable tools for estimates, execution actuals, history lifecycle, and calibration.
+- **Core library**: deterministic PERT estimation and local SQLite evidence storage.
 
 ## Quick start
 
@@ -20,19 +20,24 @@ python scripts/validate_skills.py
 python scripts/validate_plugin.py
 ```
 
-## MCP tools
+## MCP capabilities
 
+**Planning and calibration**
 - `estimate_project` — estimate task effort and persist a forecast.
 - `record_execution_actual` — record actual task effort and optional evidence.
 - `compare_forecast_actual` — compare actual effort with the latest forecast.
 - `calibration_report` — summarize descriptive forecast error.
 
+**Project history**
+- `export_project_history` — export a versioned project backup.
+- `import_project_history` — validate and restore an export without overwriting existing data by default.
+- `manage_project_retention` — preview or delete old records for one project.
+- `delete_project_history` — permanently delete all local records for one project with explicit confirmation.
+
 See [Plugin setup and security notes](docs/PLUGIN.md).
-
-## Plugin package
-
-The root `plugin.json`, `skills/`, and `mcp.json` follow Agent Plugins 1.0.0. Compatibility mirror skills remain in `.agents/skills/` for repository-native clients. Claude Code users can continue to use the existing installer. Client installation and permissions depend on the selected host; the portable format does not itself guarantee that every agent client can install or run a plugin.
 
 ## Data and maturity
 
-MCP records are opt-in and stored locally in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. The calibration report is descriptive and is not ML training. No cloud dashboard, team sync, auth service, automatic agent execution, or production certification is included.
+The SQLite schema is versioned and migrates forward automatically. Records are opt-in and stored in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. Exports are portable JSON; imports are transactional. The calibration report is descriptive and is not ML training.
+
+No cloud dashboard, team sync, authentication service, automatic agent execution, or production certification is included.
