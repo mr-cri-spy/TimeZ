@@ -96,3 +96,20 @@ def test_production_mode_does_not_create_schema_automatically(tmp_path, monkeypa
                      create_schema=False)
     with TestClient(app):
         assert not inspect(app.state.engine).has_table("users")
+
+
+def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    database_url = f"sqlite:///{tmp_path / 'migration.db'}"
+    monkeypatch.setenv("TIMEZ_API_DATABASE_URL", database_url)
+    command.upgrade(Config("alembic.ini"), "head")
+    engine = create_engine(database_url)
+    try:
+        names = inspect(engine).get_table_names()
+        assert {"users", "workspaces", "workspace_memberships",
+                "workspace_projects", "workspace_forecasts"}.issubset(names)
+    finally:
+        engine.dispose()
