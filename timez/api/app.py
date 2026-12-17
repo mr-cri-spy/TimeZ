@@ -634,7 +634,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             WorkspaceInvite.accepted_at.is_(None),
             WorkspaceInvite.revoked_at.is_(None),
             WorkspaceInvite.expires_at > now,
-        ).values(accepted_at=now))
+        ).values(accepted_at=now).execution_options(synchronize_session=False))
         if claimed.rowcount != 1:
             raise HTTPException(status_code=409, detail="Invite is no longer active")
         membership = Membership(
