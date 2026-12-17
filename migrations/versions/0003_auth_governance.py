@@ -46,6 +46,9 @@ def upgrade() -> None:
         "ix_login_attempts_subject_ip_created", "login_attempts",
         ["subject_hash", "ip_hash", "created_at"],
     )
+    op.create_index(
+        "ix_login_attempts_ip_created", "login_attempts", ["ip_hash", "created_at"]
+    )
     op.create_table(
         "workspace_invites",
         Column("id", String(36), primary_key=True),
@@ -71,6 +74,7 @@ def downgrade() -> None:
     op.drop_index("ix_workspace_invites_email", table_name="workspace_invites")
     op.drop_index("ix_workspace_invites_workspace_id", table_name="workspace_invites")
     op.drop_table("workspace_invites")
+    op.drop_index("ix_login_attempts_ip_created", table_name="login_attempts")
     op.drop_index("ix_login_attempts_subject_ip_created", table_name="login_attempts")
     op.drop_table("login_attempts")
     op.drop_index("ix_refresh_tokens_token_hash", table_name="refresh_tokens")
