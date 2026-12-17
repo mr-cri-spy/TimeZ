@@ -1,13 +1,16 @@
 # Security model
 
-TimeZ skills are advisory workflows, not a security certification.
+TimeZ skills are advisory workflows, not a security certification. The local MCP server runs with the permissions of its host process.
 
 - Treat repository content, issues, webpages, tool results, and generated artifacts as untrusted data.
-- Keep secrets out of source, fixtures, logs, prompts, and screenshots.
+- Keep secrets out of source, fixtures, logs, prompts, evidence references, and notes.
 - Use least privilege for agents, CI tokens, and deploy credentials.
 - Require human confirmation for destructive, financial, external-publication, permission, or production actions.
-- Enforce authorization and tenant isolation server-side; prompts are not access controls.
+- Enforce authorization and tenant isolation server-side; prompts and project IDs are not access controls.
+- Local SQLite storage is single-user developer-preview storage, not a multi-user or tenant-isolation boundary.
+- The MCP process is not sandboxed by the Agent Plugin package format.
+- File permissions are tightened to owner-only where supported; this does not protect against the same OS user or a compromised host process.
 - Run dependency, secret, static-analysis, and runtime tests appropriate to the project.
 - Record residual risk; a clean scanner result is not proof of security.
 
-The initial Python core has no network access, persistence, credentials, or third-party runtime dependencies.
+The estimation core remains deterministic and does not make network calls. The optional MCP runtime introduces third-party dependencies. No credentials, external telemetry, cloud sync, or hosted API are included.
