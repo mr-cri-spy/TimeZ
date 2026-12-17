@@ -458,10 +458,15 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             select(Actual, Forecast).join(
                 Forecast, Forecast.id == Actual.forecast_id
             ).where(Actual.workspace_id == workspace_id)
-            .order_by(Actual.recorded_at)
+            .order_by(Actual.recorded_at.desc())
         ).all()
         samples = []
+        seen_tasks = set()
         for actual, forecast in rows:
+            sample_key = (forecast.id, actual.task_name)
+            if sample_key in seen_tasks:
+                continue
+            seen_tasks.add(sample_key)
             task_data = next(
                 (task for task in forecast.tasks if task.get("name") == actual.task_name), None
             )
