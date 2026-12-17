@@ -26,3 +26,27 @@ def test_estimate_and_compare(tmp_path, monkeypatch):
 def test_rejects_bad_actuals():
     with pytest.raises(ValueError):
         mcp_server.record_execution_actual("demo", "api", float("nan"))
+
+
+def test_project_lifecycle_tools(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "lifecycle"))
+    tasks = [{"name": "api", "optimistic_hours": 1, "likely_hours": 2,
+              "pessimistic_hours": 3}]
+    mcp_server.estimate_project("demo", json.dumps(tasks))
+    mcp_server.record_execution_actual("demo", "api", 2.5, "commit:abc")
+    exported = mcp_server.export_project_history("demo")
+    assert len(exported["forecasts"]) == 1
+    with pytest.raises(ValueError, match="confirm=true"):
+        mcp_server.delete_project_history("demo")
+    imported = mcp_server.import_project_history("restored", json.dumps(exported))
+    assert imported == {"forecasts_imported": 1, "actuals_imported": 1}
+    preview = mcp_server.manage_project_retention("restored", 30)
+    assert preview["dry_run"] is True
+    assert preview["forecasts_eligible"] == 0
+    deleted = mcp_server.delete_project_history("restored", confirm=True)
+    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1}
+
+
+def test_retention_rejects_invalid_days():
+    with pytest.raises(ValueError, match="between 1 and 36500"):
+        mcp_server.manage_project_retention("demo", 0)
