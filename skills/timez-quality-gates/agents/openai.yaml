@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Quality Gates"
+  short_description: "Verify code and release readiness with evidence."
+  default_prompt: "Use TimeZ Quality Gates to run the relevant checks and report exact results, gaps, and release readiness."
