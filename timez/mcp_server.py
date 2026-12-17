@@ -189,5 +189,28 @@ def manage_project_retention(project_id: str, older_than_days: int,
     return {"dry_run": False, **store.retention_cleanup(project_id, older_than_days)}
 
 
+@mcp.tool()
+def schedule_project(project_id: str, tasks_json: str) -> dict[str, Any]:
+    """Forecast dependency-aware critical path, task windows, slack, and uncertainty.
+
+    Task O/M/P hours are effort-based duration proxies. The model assumes unlimited
+    parallel capacity; it does not model staffing, work calendars, or resource leveling.
+    """
+    project_id = _identifier(project_id, "project_id")
+    records, tasks = _tasks_from_json(tasks_json)
+    effort = estimate(tasks).to_dict()
+    schedule_result = schedule_tasks(tasks)
+    effort["schedule"] = schedule_result
+    forecast_id = store.save_forecast(project_id, records, effort)
+    return {
+        "project_id": project_id,
+        "forecast_id": forecast_id,
+        "effort_estimate": {key: value for key, value in effort.items()
+                            if key != "schedule"},
+        "schedule": schedule_result,
+        "stored": True,
+    }
+
+
 if __name__ == "__main__":
     mcp.run()
