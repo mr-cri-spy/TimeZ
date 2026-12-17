@@ -414,6 +414,16 @@ def test_workspace_invites_and_role_permissions(tmp_path):
             json={"email": "admin@example.com", "role": "admin"}, headers=owner,
         )
         assert invite.status_code == 201
+        listed_invites = client.get(
+            f"/v1/workspaces/{workspace['id']}/invites", headers=owner
+        )
+        assert listed_invites.status_code == 200
+        assert listed_invites.json()[0]["token"] is None
+        listed_members = client.get(
+            f"/v1/workspaces/{workspace['id']}/members", headers=owner
+        )
+        assert listed_members.status_code == 200
+        assert {item["role"] for item in listed_members.json()} == {"owner"}
         accepted = client.post(
             "/v1/invites/accept", json={"token": invite.json()["token"]}, headers=admin
         )
@@ -483,3 +493,28 @@ def test_production_requires_allowed_hosts(tmp_path, monkeypatch):
             "postgresql+psycopg://timez:unused@localhost/timez",
             jwt_secret=SECRET, create_schema=False,
         )
+
+
+def test_revoked_invite_cannot_be_accepted(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "revoke-owner@example.com")
+        member = _register_and_login(client, "revoke-member@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Revocation"}, headers=owner
+        ).json()
+        invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "revoke-member@example.com", "role": "member"}, headers=owner,
+        ).json()
+        revoked = client.delete(
+            f"/v1/workspaces/{workspace['id']}/invites/{invite['id']}", headers=owner
+        )
+        assert revoked.status_code == 204
+        accepted = client.post(
+            "/v1/invites/accept", json={"token": invite["token"]}, headers=member
+        )
+        assert accepted.status_code == 409
+        events = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=owner
+        ).json()
+        assert any(event["action"] == "invite.revoked" for event in events)
