@@ -29,9 +29,9 @@ function setError(id, message = "") {
 async function api(path, options = {}, allowRefresh = true) {
   const headers = { Accept: "application/json", ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  if (options.body && typeof options.body !== "string") {
+  if (options.body) {
     headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(options.body);
+    if (typeof options.body !== "string") options.body = JSON.stringify(options.body);
   }
   const response = await fetch(path, { ...options, headers });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
