@@ -137,5 +137,56 @@ def calibration_report(project_id: str) -> dict[str, Any]:
     }
 
 
+@mcp.tool()
+def export_project_history(project_id: str) -> dict[str, Any]:
+    """Export a complete project's forecast and actual records as versioned JSON data."""
+    project_id = _identifier(project_id, "project_id")
+    return store.project_history(project_id)
+
+
+@mcp.tool()
+def import_project_history(project_id: str, export_json: str,
+                           replace_existing: bool = False) -> dict[str, Any]:
+    """Import a TimeZ project export atomically; existing records are protected by default.
+
+    Set replace_existing=true only when intentionally replacing all records for this project.
+    The project_id argument selects the destination; exports can be restored under a new ID.
+    """
+    project_id = _identifier(project_id, "project_id")
+    if len(export_json.encode("utf-8")) > 10_000_000:
+        raise ValueError("Export exceeds the 10 MB import limit")
+    payload = json.loads(export_json)
+    return store.import_project_history(project_id, payload, replace_existing)
+
+
+@mcp.tool()
+def delete_project_history(project_id: str, confirm: bool = False) -> dict[str, int]:
+    """Permanently delete all local forecast and actual records for a project.
+
+    This destructive action requires confirm=true. It cannot be undone; export first if needed.
+    """
+    project_id = _identifier(project_id, "project_id")
+    if confirm is not True:
+        raise ValueError("Deletion requires explicit confirm=true")
+    return store.delete_project_history(project_id)
+
+
+@mcp.tool()
+def manage_project_retention(project_id: str, older_than_days: int,
+                             dry_run: bool = True) -> dict[str, Any]:
+    """Preview or delete project records older than N days; preview is the safe default.
+
+    Set dry_run=false to permanently delete the eligible forecast and actual records.
+    """
+    project_id = _identifier(project_id, "project_id")
+    if isinstance(older_than_days, bool) or not isinstance(older_than_days, int):
+        raise ValueError("older_than_days must be an integer")
+    if older_than_days < 1 or older_than_days > 36500:
+        raise ValueError("older_than_days must be between 1 and 36500")
+    if dry_run:
+        return {"dry_run": True, **store.retention_preview(project_id, older_than_days)}
+    return {"dry_run": False, **store.retention_cleanup(project_id, older_than_days)}
+
+
 if __name__ == "__main__":
     mcp.run()
