@@ -480,6 +480,167 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).where(Membership.user_id == user.id)).all()
         return [WorkspaceOutput(id=w.id, name=w.name, role=role) for w, role in rows]
 
+    @app.post("/v1/workspaces/{workspace_id}/invites",
+              response_model=InviteOutput, status_code=201)
+    def create_invite(workspace_id: str, data: InviteInput,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        membership = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        if data.role == "admin" and membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only owners can invite admins")
+        email = str(data.email).lower()
+        existing_member = db.execute(
+            select(Membership).join(User, User.id == Membership.user_id)
+            .where(Membership.workspace_id == workspace_id, User.email == email)
+        ).scalar_one_or_none()
+        if existing_member is not None:
+            raise HTTPException(status_code=409, detail="User is already a workspace member")
+        now = datetime.now(timezone.utc)
+        active_invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.email == email,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ))
+        if active_invite is not None:
+            raise HTTPException(status_code=409, detail="An active invite already exists")
+        raw_token = secrets.token_urlsafe(32)
+        invite = WorkspaceInvite(
+            id=str(uuid.uuid4()), workspace_id=workspace_id, email=email,
+            role=data.role, token_hash=_hash_token(raw_token), invited_by=user.id,
+            expires_at=now + timedelta(days=7),
+        )
+        db.add(invite)
+        _audit(db, workspace_id, user.id, "invite.created", "invite", invite.id,
+               {"email": email, "role": data.role})
+        db.commit()
+        return InviteOutput(
+            id=invite.id, email=invite.email, role=invite.role,
+            expires_at=invite.expires_at, token=raw_token,
+        )
+
+    @app.get("/v1/workspaces/{workspace_id}/members",
+             response_model=list[MemberOutput])
+    def list_members(workspace_id: str,
+                     user: Annotated[User, Depends(_current_user)],
+                     db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        rows = db.execute(
+            select(Membership, User).join(User, User.id == Membership.user_id)
+            .where(Membership.workspace_id == workspace_id).order_by(User.email)
+        ).all()
+        return [MemberOutput(
+            user_id=member.user_id, email=person.email, role=member.role,
+            created_at=member.created_at,
+        ) for member, person in rows]
+
+    @app.get("/v1/workspaces/{workspace_id}/invites",
+             response_model=list[InviteOutput])
+    def list_invites(workspace_id: str,
+                     user: Annotated[User, Depends(_current_user)],
+                     db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        rows = db.scalars(select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.accepted_at.is_(None),
+        ).order_by(WorkspaceInvite.created_at.desc())).all()
+        return [InviteOutput(
+            id=row.id, email=row.email, role=row.role, expires_at=row.expires_at,
+        ) for row in rows]
+
+    @app.post("/v1/invites/accept", response_model=MemberOutput)
+    def accept_invite(data: InviteAcceptInput,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.token_hash == _hash_token(data.token)
+        ))
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        now = datetime.now(timezone.utc)
+        if invite.revoked_at is not None or invite.accepted_at is not None:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        if _as_utc(invite.expires_at) <= now:
+            raise HTTPException(status_code=410, detail="Invite has expired")
+        if invite.email != user.email:
+            raise HTTPException(status_code=403, detail="Invite email does not match signed-in user")
+        if db.get(Membership, (invite.workspace_id, user.id)) is not None:
+            raise HTTPException(status_code=409, detail="User is already a workspace member")
+        membership = Membership(
+            workspace_id=invite.workspace_id, user_id=user.id, role=invite.role,
+        )
+        invite.accepted_at = now
+        db.add(membership)
+        _audit(db, invite.workspace_id, user.id, "invite.accepted", "invite", invite.id,
+               {"role": invite.role})
+        db.commit()
+        return MemberOutput(
+            user_id=user.id, email=user.email, role=membership.role,
+            created_at=membership.created_at,
+        )
+
+    @app.patch("/v1/workspaces/{workspace_id}/members/{member_user_id}",
+               response_model=MemberOutput)
+    def change_member_role(workspace_id: str, member_user_id: str, data: RoleUpdateInput,
+                           user: Annotated[User, Depends(_current_user)],
+                           db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner"})
+        membership = db.get(Membership, (workspace_id, member_user_id))
+        if membership is None:
+            raise HTTPException(status_code=404, detail="Workspace member not found")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None or workspace.owner_user_id == member_user_id:
+            raise HTTPException(status_code=409, detail="Workspace owner role cannot be changed")
+        previous_role = membership.role
+        membership.role = data.role
+        _audit(db, workspace_id, user.id, "member.role_changed", "membership", member_user_id,
+               {"from": previous_role, "to": data.role})
+        db.commit()
+        person = db.get(User, member_user_id)
+        return MemberOutput(
+            user_id=member_user_id, email=person.email, role=membership.role,
+            created_at=membership.created_at,
+        )
+
+    @app.delete("/v1/workspaces/{workspace_id}/members/{member_user_id}", status_code=204)
+    def remove_member(workspace_id: str, member_user_id: str,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        actor = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        membership = db.get(Membership, (workspace_id, member_user_id))
+        if membership is None:
+            raise HTTPException(status_code=404, detail="Workspace member not found")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None or workspace.owner_user_id == member_user_id:
+            raise HTTPException(status_code=409, detail="Workspace owner cannot be removed")
+        if actor.role == "admin" and membership.role != "member":
+            raise HTTPException(status_code=403, detail="Admins can remove members only")
+        _audit(db, workspace_id, user.id, "member.removed", "membership", member_user_id,
+               {"role": membership.role})
+        db.delete(membership)
+        db.commit()
+        return Response(status_code=204)
+
+    @app.delete("/v1/workspaces/{workspace_id}/invites/{invite_id}", status_code=204)
+    def revoke_invite(workspace_id: str, invite_id: str,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite_id, WorkspaceInvite.workspace_id == workspace_id
+        ))
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        if invite.accepted_at is not None or invite.revoked_at is not None:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        invite.revoked_at = datetime.now(timezone.utc)
+        _audit(db, workspace_id, user.id, "invite.revoked", "invite", invite.id,
+               {"email": invite.email})
+        db.commit()
+        return Response(status_code=204)
+
     @app.post(
         "/v1/workspaces/{workspace_id}/projects",
         response_model=ProjectOutput, status_code=201,
