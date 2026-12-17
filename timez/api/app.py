@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import create_engine, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -540,6 +541,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         membership = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         if data.role == "admin" and membership.role != "owner":
             raise HTTPException(status_code=403, detail="Only owners can invite admins")
+        workspace = db.scalar(
+            select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+        )
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
         email = str(data.email).lower()
         existing_member = db.execute(
             select(Membership).join(User, User.id == Membership.user_id)
@@ -623,14 +629,25 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             )
         if db.get(Membership, (invite.workspace_id, user.id)) is not None:
             raise HTTPException(status_code=409, detail="User is already a workspace member")
+        claimed = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ).values(accepted_at=now))
+        if claimed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
         membership = Membership(
             workspace_id=invite.workspace_id, user_id=user.id, role=invite.role,
         )
-        invite.accepted_at = now
         db.add(membership)
         _audit(db, invite.workspace_id, user.id, "invite.accepted", "invite", invite.id,
                {"role": invite.role})
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Invite was already accepted") from None
         return MemberOutput(
             workspace_id=invite.workspace_id, user_id=user.id,
             email=user.email, role=membership.role,
@@ -692,7 +709,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(status_code=404, detail="Invite not found")
         if invite.accepted_at is not None or invite.revoked_at is not None:
             raise HTTPException(status_code=409, detail="Invite is no longer active")
-        invite.revoked_at = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
+        revoked = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+        ).values(revoked_at=now))
+        if revoked.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
         _audit(db, workspace_id, user.id, "invite.revoked", "invite", invite.id,
                {"email": invite.email})
         db.commit()
