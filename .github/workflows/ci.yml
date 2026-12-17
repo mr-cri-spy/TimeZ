@@ -22,3 +22,5 @@ jobs:
       - run: ruff check . --select E,F
       - run: python -m compileall -q timez scripts tests
       - run: bandit -q -r timez scripts
+
+      - run: docker build -f Dockerfile.api -t timez-api:ci .
