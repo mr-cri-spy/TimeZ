@@ -56,7 +56,7 @@ class ForecastTaskInput(BaseModel):
     pessimistic_hours: float = Field(ge=0, allow_inf_nan=False)
     risk: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     uncertainty: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
-    dependencies: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list, max_items=100)
 
     class Config:
         extra = "forbid"
