@@ -3,6 +3,13 @@ from __future__ import annotations
 import os
 from logging.config import fileConfig
 
+if os.getenv("TIMEZ_ENV") == "production":
+    database_url = os.getenv("TIMEZ_API_DATABASE_URL", "")
+    if not database_url.startswith("postgresql+psycopg://"):
+        raise RuntimeError(
+            "Production migrations require TIMEZ_API_DATABASE_URL using postgresql+psycopg://"
+        )
+
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
