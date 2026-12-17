@@ -623,7 +623,9 @@ $("accept-invite-form").addEventListener("submit", async (event) => {
     state.workspaces = await api("/v1/workspaces");
     clearSelect($("workspace-select"), "Choose workspace");
     state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
-    const joined = state.workspaces.find((workspace) => workspace.role !== "owner");
+    const accepted = await Promise.resolve(true);
+    const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id) ||
+      state.workspaces.find((workspace) => workspace.role !== "owner");
     if (joined) {
       state.workspaceId = joined.id;
       $("workspace-select").value = joined.id;
