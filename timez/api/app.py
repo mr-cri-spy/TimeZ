@@ -405,6 +405,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.execute(delete(LoginAttempt).where(
             LoginAttempt.created_at < now - timedelta(hours=24)
         ))
+        db.execute(delete(AuthSession).where(
+            AuthSession.expires_at < now - timedelta(days=7)
+        ))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
