@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from timez.estimator import Task, estimate
+from timez.scheduler import schedule as schedule_tasks
 from timez import store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
