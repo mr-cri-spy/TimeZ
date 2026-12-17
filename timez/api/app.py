@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from timez.estimator import Task, estimate
-from timez.api.models import Base, Forecast, Membership, Project, User, Workspace
+from timez.api.models import AuditEvent, Base, Forecast, Membership, Project, User, Workspace
 
 
 bearer = HTTPBearer(auto_error=False)
@@ -71,6 +71,16 @@ class ProjectOutput(BaseModel):
     name: str
 
 
+class AuditEventOutput(BaseModel):
+    id: str
+    actor_user_id: str
+    action: str
+    resource_type: str
+    resource_id: str
+    details: dict
+    created_at: datetime
+
+
 class ForecastOutput(BaseModel):
     id: str
     project_id: str
@@ -114,6 +124,15 @@ def _current_user(
     if user is None:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     return user
+
+
+def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
+           resource_type: str, resource_id: str, details: dict | None = None) -> None:
+    db.add(AuditEvent(
+        id=str(uuid.uuid4()), workspace_id=workspace_id, actor_user_id=actor_user_id,
+        action=action, resource_type=resource_type, resource_id=resource_id,
+        details=details or {},
+    ))
 
 
 def _membership(db: Session, workspace_id: str, user_id: str) -> Membership:
@@ -208,6 +227,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.flush()
         membership = Membership(workspace_id=workspace.id, user_id=user.id, role="owner")
         db.add(membership)
+        _audit(db, workspace.id, user.id, "workspace.created", "workspace", workspace.id,
+               {"name": workspace.name})
         db.commit()
         return WorkspaceOutput(id=workspace.id, name=workspace.name, role="owner")
 
@@ -232,6 +253,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(status_code=422, detail="Project name must not be empty")
         project = Project(id=str(uuid.uuid4()), workspace_id=workspace_id, name=name)
         db.add(project)
+        _audit(db, workspace_id, user.id, "project.created", "project", project.id,
+               {"name": project.name})
         try:
             db.commit()
         except IntegrityError:
@@ -250,6 +273,24 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             .order_by(Project.created_at)
         ).all()
         return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name) for p in rows]
+
+    @app.get("/v1/workspaces/{workspace_id}/audit-events",
+             response_model=list[AuditEventOutput])
+    def list_audit_events(workspace_id: str,
+                          user: Annotated[User, Depends(_current_user)],
+                          db: Annotated[Session, Depends(_session)]):
+        membership = _membership(db, workspace_id, user.id)
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Workspace owner role required")
+        rows = db.scalars(
+            select(AuditEvent).where(AuditEvent.workspace_id == workspace_id)
+            .order_by(AuditEvent.created_at.desc()).limit(100)
+        ).all()
+        return [AuditEventOutput(
+            id=row.id, actor_user_id=row.actor_user_id, action=row.action,
+            resource_type=row.resource_type, resource_id=row.resource_id,
+            details=row.details, created_at=row.created_at,
+        ) for row in rows]
 
     @app.post("/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts",
               response_model=ForecastOutput, status_code=201)
@@ -272,6 +313,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                             project_id=project_id, tasks=task_data,
                             estimate=result.to_dict(), created_by=user.id)
         db.add(forecast)
+        _audit(db, workspace_id, user.id, "forecast.created", "forecast", forecast.id,
+               {"project_id": project_id, "task_count": len(tasks)})
         db.commit()
         return ForecastOutput(id=forecast.id, project_id=project_id,
                               estimate=forecast.estimate, tasks=forecast.tasks,
