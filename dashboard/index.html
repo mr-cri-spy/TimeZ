@@ -40,6 +40,7 @@
         <a class="nav-item" href="#forecasts"><span>⌁</span> Forecasts</a>
         <a class="nav-item" href="#execution"><span>◷</span> Execution</a>
         <a class="nav-item" href="#calibration"><span>⌘</span> Calibration</a>
+        <a class="nav-item" href="#team"><span>♙</span> Team</a>
         <a class="nav-item" href="#audit"><span>☷</span> Audit trail</a>
       </nav>
       <div class="sidebar-bottom"><div class="avatar" id="user-avatar">U</div><div class="user-meta"><strong id="user-email">Signed in</strong><small id="workspace-role">Workspace member</small></div><button id="logout" class="icon-button" title="Sign out">↗</button></div>
@@ -111,6 +112,35 @@
           <div class="calibration-stat"><small>EVIDENCE COMPLETENESS</small><strong id="metric-evidence">—</strong><span>Evidence + notes metadata</span></div>
         </div>
         <p id="calibration-warning" class="muted small-note">Record actual effort against a forecast to begin measuring calibration.</p>
+      </section>
+
+      <section id="team" class="panel team-panel">
+        <div class="panel-heading"><div><p class="eyebrow">WORKSPACE GOVERNANCE</p><h3>Team & invitations</h3><p class="muted">Manage workspace access with owner/admin/member roles.</p></div><span class="pill subtle" id="team-role-label">Workspace owner</span></div>
+        <div class="team-grid">
+          <div class="team-column">
+            <h4>Invite someone</h4>
+            <form id="invite-form" class="team-form">
+              <label class="field-label">Email address<input id="invite-email" type="email" required placeholder="teammate@company.com"></label>
+              <label class="field-label">Role<select id="invite-role"><option value="member">Member · read-only</option><option value="admin">Admin · manage work</option></select></label>
+              <button class="primary" type="submit">Create invite token</button>
+            </form>
+            <div id="invite-result" class="invite-result hidden"></div>
+            <h4 class="subheading">Pending invitations</h4>
+            <div id="invite-list" class="team-list empty-state">No pending invitations.</div>
+          </div>
+          <div class="team-column">
+            <h4>Workspace members</h4>
+            <div id="member-list" class="team-list empty-state">Loading members…</div>
+            <div class="accept-invite">
+              <h4 class="subheading">Accept an invitation</h4>
+              <form id="accept-invite-form" class="team-form">
+                <label class="field-label">Invite token<input id="accept-invite-token" required placeholder="Paste the token shared with you"></label>
+                <button class="secondary" type="submit">Join workspace</button>
+              </form>
+              <p id="team-error" class="error"></p>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section id="audit" class="panel audit-panel">
