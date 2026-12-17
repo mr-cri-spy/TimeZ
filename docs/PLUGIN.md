@@ -18,6 +18,7 @@ A compatible host must support Agent Plugins 1.0.0 and stdio MCP. Host-specific 
 
 ## MCP tools
 
+- `list_projects`: discover local project IDs, timestamps, and record counts.
 - `estimate_project`: validate tasks, compute PERT estimates, persist a forecast.
 - `record_execution_actual`: record observed task effort and optional evidence reference.
 - `compare_forecast_actual`: compare the latest forecast with accumulated actuals.
