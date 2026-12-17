@@ -72,6 +72,7 @@ class ProjectOutput(BaseModel):
     id: str
     workspace_id: str
     name: str
+    created_at: datetime
 
 
 class ActualInput(BaseModel):
@@ -300,7 +301,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(
                 status_code=409, detail="Project name already exists in workspace"
             ) from None
-        return ProjectOutput(id=project.id, workspace_id=project.workspace_id, name=project.name)
+        return ProjectOutput(id=project.id, workspace_id=project.workspace_id, name=project.name, created_at=project.created_at)
 
     @app.get("/v1/workspaces/{workspace_id}/projects", response_model=list[ProjectOutput])
     def list_projects(workspace_id: str, user: Annotated[User, Depends(_current_user)],
@@ -310,7 +311,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             select(Project).where(Project.workspace_id == workspace_id)
             .order_by(Project.created_at)
         ).all()
-        return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name) for p in rows]
+        return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name, created_at=p.created_at) for p in rows]
 
     @app.get("/v1/workspaces/{workspace_id}/audit-events",
              response_model=list[AuditEventOutput])
