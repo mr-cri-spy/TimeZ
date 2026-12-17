@@ -1,4 +1,4 @@
-# TimeZ Agent Plugin (v0.7)
+# TimeZ Agent Plugin (v0.8)
 
 TimeZ packages portable skills and MCP tools using the Agent Plugins 1.0.0 layout:
 - `plugin.json`: plugin identity and version.
