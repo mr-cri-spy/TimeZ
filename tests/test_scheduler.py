@@ -7,8 +7,8 @@ from timez.scheduler import schedule
 def test_critical_path_finds_longest_dependency_chain():
     tasks = [
         Task("deploy", 1, 1, 1, dependencies=("api", "docs")),
-        Task("docs", 2, 2, 2, dependencies=("plan",)),
         Task("api", 2, 2, 2, dependencies=("plan",)),
+        Task("docs", 2, 2, 2, dependencies=("plan",)),
         Task("plan", 1, 2, 3),
     ]
     result = schedule(tasks)
@@ -17,6 +17,7 @@ def test_critical_path_finds_longest_dependency_chain():
     assert result["critical_path"] == ["plan", "api", "deploy"]
     rows = {row["task_name"]: row for row in result["tasks"]}
     assert rows["docs"]["slack_hours"] == 0.0
+    assert rows["docs"]["critical"] is True
     assert rows["api"]["critical"] is True
 
 
