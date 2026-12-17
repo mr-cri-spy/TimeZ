@@ -24,6 +24,7 @@ python scripts/validate_plugin.py
 
 **Planning and calibration**
 - `estimate_project` — estimate task effort and persist a forecast.
+- `schedule_project` — forecast dependency-aware task windows, slack, and a representative critical path.
 - `record_execution_actual` — record actual task effort and optional evidence.
 - `compare_forecast_actual` — compare actual effort with the latest forecast.
 - `calibration_report` — summarize descriptive forecast error.
@@ -39,6 +40,6 @@ See [Plugin setup and security notes](docs/PLUGIN.md).
 
 ## Data and maturity
 
-The SQLite schema is versioned and migrates forward automatically. Records are opt-in and stored in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. Exports are portable JSON; imports are transactional. The calibration report is descriptive and is not ML training.
+The SQLite schema is versioned and migrates forward automatically. Records are opt-in and stored in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. Exports are portable JSON; imports are transactional. The calibration report is descriptive and is not ML training. Critical-path forecasts use task effort as a duration proxy, assume unlimited parallel capacity, and do not model staffing or calendars.
 
 No cloud dashboard, team sync, authentication service, automatic agent execution, or production certification is included.
