@@ -115,6 +115,8 @@ async function loadWorkspaces() {
 
 async function loadWorkspace() {
   state.workspaceId = $("workspace-select").value || state.workspaceId;
+  const role = state.workspaces.find((workspace) => workspace.id === state.workspaceId)?.role;
+  $("workspace-role").textContent = role === "owner" ? "Workspace owner" : "Workspace member";
   state.projectId = null;
   state.forecastId = null;
   await loadProjects();
