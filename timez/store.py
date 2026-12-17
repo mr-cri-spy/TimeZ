@@ -337,19 +337,23 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
     cutoff = _retention_cutoff(older_than_days)
     with _connect() as con:
         forecasts = con.execute(
-            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND created_at<?",
+            """SELECT COUNT(*) FROM forecasts
+               WHERE project_id=? AND julianday(created_at)<julianday(?)""",
             (project_id, cutoff),
         ).fetchone()[0]
         actuals = con.execute(
-            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND recorded_at<?",
+            """SELECT COUNT(*) FROM actuals
+               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
             (project_id, cutoff),
         ).fetchone()[0]
         con.execute(
-            "DELETE FROM forecasts WHERE project_id=? AND created_at<?",
+            """DELETE FROM forecasts
+               WHERE project_id=? AND julianday(created_at)<julianday(?)""",
             (project_id, cutoff),
         )
         con.execute(
-            "DELETE FROM actuals WHERE project_id=? AND recorded_at<?",
+            """DELETE FROM actuals
+               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
             (project_id, cutoff),
         )
         remaining = con.execute(
