@@ -10,6 +10,8 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Append-only workspace audit events for workspace, project, and forecast creation; the audit feed is owner-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
+- Forecast-linked actual effort capture and workspace calibration metrics.
+- A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, and the owner audit trail.
 - Alembic-managed schema migration and a production Dockerfile.
 
 ## Local development
@@ -25,8 +27,13 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - POST /v1/workspaces and GET /v1/workspaces
 - POST /v1/workspaces/{workspace_id}/projects and GET .../projects
 - GET /v1/workspaces/{workspace_id}/audit-events (workspace owner only)
+- POST and GET /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts/{forecast_id}/actuals
+- GET /v1/workspaces/{workspace_id}/calibration
+- GET / serves the dashboard when the dashboard assets are present
 - POST /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts and GET .../forecasts
 
 ## Important limits before public production
+
+The dashboard is served from the same origin as the API and keeps its short-lived bearer token in sessionStorage. This is a preview UX, not a substitute for a hardened browser session architecture.
 
 This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (only workspace, project, and forecast creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, request limits, and a WAF/API gateway before exposing it publicly. The existing local MCP store remains single-user and is not tenant-isolated.
