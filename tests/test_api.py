@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect
 
 from timez.api.app import create_app
 
@@ -91,9 +92,7 @@ def test_forecast_cannot_cross_workspace_project_boundary(tmp_path):
 
 
 def test_production_mode_does_not_create_schema_automatically(tmp_path, monkeypatch):
-    from timez.api.models import Base
-
     app = create_app(f"sqlite:///{tmp_path / 'production.db'}", jwt_secret=SECRET,
                      create_schema=False)
     with TestClient(app):
-        assert not app.state.engine.dialect.has_table(app.state.engine.connect(), "users")
+        assert not inspect(app.state.engine).has_table("users")
