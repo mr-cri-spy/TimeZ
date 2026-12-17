@@ -1,4 +1,4 @@
-# Hosted API preview (v0.7)
+# Hosted API and dashboard preview (v0.8)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -36,4 +36,4 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 
 The dashboard is served from the same origin as the API and keeps its short-lived bearer token in sessionStorage. This is a preview UX, not a substitute for a hardened browser session architecture.
 
-This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (only workspace, project, and forecast creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, request limits, and a WAF/API gateway before exposing it publicly. The existing local MCP store remains single-user and is not tenant-isolated.
+This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (workspace, project, forecast, and actual creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, request limits, and a WAF/API gateway before exposing it publicly. The existing local MCP store remains single-user and is not tenant-isolated.
