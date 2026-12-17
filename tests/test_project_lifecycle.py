@@ -100,3 +100,13 @@ def test_retention_preview_then_cleanup(tmp_path, monkeypatch):
     deleted = store.retention_cleanup("demo", 30)
     assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1}
     assert store.project_history("demo")["forecasts"] == []
+
+
+def test_list_projects_returns_counts_without_notes(tmp_path, monkeypatch):
+    _seed(tmp_path, monkeypatch)
+    projects = store.list_projects()
+    assert len(projects) == 1
+    assert projects[0]["project_id"] == "demo"
+    assert projects[0]["forecast_count"] == 1
+    assert projects[0]["actual_count"] == 1
+    assert "notes" not in projects[0]
