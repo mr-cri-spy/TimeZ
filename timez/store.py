@@ -526,7 +526,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             agent_name = item.get("agent_name")
             summary = item.get("summary")
             invalid_task = not isinstance(task_name, str) or not task_name or len(task_name) > 120
-            invalid_agent = not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
+            invalid_agent = (
+                not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
+            )
             invalid_summary = summary is not None and (
                 not isinstance(summary, str) or len(summary) > 2000
             )
