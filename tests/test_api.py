@@ -71,3 +71,29 @@ def test_duplicate_email_and_bad_password_are_rejected(tmp_path):
             "email": "one@example.com", "password": "wrong-password"
         })
         assert invalid.status_code == 401
+
+
+def test_forecast_cannot_cross_workspace_project_boundary(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace_a = client.post("/v1/workspaces", json={"name": "A"}, headers=headers).json()
+        workspace_b = client.post("/v1/workspaces", json={"name": "B"}, headers=headers).json()
+        project_a = client.post(
+            f"/v1/workspaces/{workspace_a['id']}/projects",
+            json={"name": "Private project"}, headers=headers,
+        ).json()
+        response = client.post(
+            f"/v1/workspaces/{workspace_b['id']}/projects/{project_a['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert response.status_code == 404
+
+
+def test_production_mode_does_not_create_schema_automatically(tmp_path, monkeypatch):
+    from timez.api.models import Base
+
+    app = create_app(f"sqlite:///{tmp_path / 'production.db'}", jwt_secret=SECRET,
+                     create_schema=False)
+    with TestClient(app):
+        assert not app.state.engine.dialect.has_table(app.state.engine.connect(), "users")
