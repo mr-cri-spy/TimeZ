@@ -10,7 +10,7 @@ TimeZ separates reusable agent procedures from callable tools and evidence recor
 6. **Calibration engine**: version-linked forecast/actual samples, percentage error, signed bias, interval coverage, evidence metadata completeness, and exploratory forecast quantile bins.
 7. **Agent trace engine**: run lifecycle, ordered structured events, task ownership, renewable leases, and exclusive task claims.
 8. **Local evidence store**: opt-in SQLite, schema migrations, forecast-linked actuals, project export/import, retention, and deletion.
-9. **Hosted API (optional)**: FastAPI, Argon2 password hashing, signed short-lived bearer tokens, SQLAlchemy persistence, Alembic migrations, and workspace-scoped project/forecast records. This data plane is separate from the local MCP store.
+9. **Hosted API (optional)**: FastAPI, Argon2 password hashing, signed short-lived bearer tokens, SQLAlchemy persistence, Alembic migrations, and workspace-scoped project/forecast records, and owner-readable creation audit events. This data plane is separate from the local MCP store.
 10. **Benchmarks**: deterministic synthetic fixtures test metric calculations; they are not real-world performance evidence.
 
 Forecast lifecycle: intake -> task decomposition -> O/M/P effort estimates -> dependency graph -> critical-path forecast -> task claim -> agent execution -> structured events -> forecast-linked actuals -> historical evaluation -> calibration review.
