@@ -472,7 +472,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             )
             if task_data is None:
                 continue
-            task_estimate = estimate([Task(**task_data)])
+            independent_task = {**task_data, "dependencies": ()}
+            task_estimate = estimate([Task(**independent_task)])
             samples.append({
                 "forecast_hours": task_estimate.expected_hours,
                 "interval_low_hours": task_estimate.confidence_low_hours,
