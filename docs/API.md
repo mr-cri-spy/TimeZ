@@ -8,7 +8,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Short-lived signed bearer tokens (30 minutes; HS256).
 - Workspace membership checks on every workspace-scoped request.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
-- Append-only workspace audit events for workspace, project, and forecast creation; the audit feed is owner-only and tenant-scoped.
+- Append-only workspace audit events for workspace, project, forecast, and actual creation; the audit feed is owner-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
 - Forecast-linked actual effort capture and workspace calibration metrics.
 - A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, and the owner audit trail.
