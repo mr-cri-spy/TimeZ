@@ -14,7 +14,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 
 ## Local development
 
-Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, and apply alembic upgrade head before starting the service. Production startup does not create tables automatically.
+Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, and apply alembic upgrade head before starting the service. Production startup does not create tables automatically.
 
 ## Endpoints
 
