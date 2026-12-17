@@ -4,7 +4,7 @@ Revision ID: 0003_auth_governance
 Revises: 0002_hosted_actuals
 """
 from alembic import op
-from sqlalchemy import Column, DateTime, ForeignKey, Index, String
+from sqlalchemy import Column, DateTime, ForeignKey, String
 
 revision = "0003_auth_governance"
 down_revision = "0002_hosted_actuals"
