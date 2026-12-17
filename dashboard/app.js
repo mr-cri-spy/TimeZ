@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   token: sessionStorage.getItem("timez_token"),
   refreshToken: sessionStorage.getItem("timez_refresh_token"),
+  refreshPromise: null,
   user: null,
   workspaces: [],
   workspaceId: null,
@@ -38,16 +39,22 @@ async function api(path, options = {}, allowRefresh = true) {
   if (response.status === 401 && allowRefresh && state.refreshToken &&
       path !== "/v1/auth/token" && path !== "/v1/auth/refresh") {
     try {
-      const refreshed = await fetch("/v1/auth/refresh", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: state.refreshToken }),
-      });
-      if (!refreshed.ok) throw new Error("Refresh rejected");
-      const pair = await refreshed.json();
-      state.token = pair.access_token;
-      state.refreshToken = pair.refresh_token;
-      sessionStorage.setItem("timez_token", state.token);
-      sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+      if (!state.refreshPromise) {
+        state.refreshPromise = (async () => {
+          const refreshed = await fetch("/v1/auth/refresh", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: state.refreshToken }),
+          });
+          if (!refreshed.ok) throw new Error("Refresh rejected");
+          const pair = await refreshed.json();
+          state.token = pair.access_token;
+          state.refreshToken = pair.refresh_token;
+          sessionStorage.setItem("timez_token", state.token);
+          sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+        })();
+      }
+      try { await state.refreshPromise; }
+      finally { state.refreshPromise = null; }
       return api(path, options, false);
     } catch {
       signOut(false, false);
