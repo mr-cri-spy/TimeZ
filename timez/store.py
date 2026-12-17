@@ -459,8 +459,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
     with _connect() as con:
         existing = con.execute(
             """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
-                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
-            (project_id, project_id),
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM agent_runs WHERE project_id=?)""",
+            (project_id, project_id, project_id),
         ).fetchone()[0]
         if existing and not replace_existing:
             raise ValueError(
@@ -507,11 +508,13 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             if not isinstance(item, dict):
                 raise ValueError("Agent run entry must be an object")
             source_run_id = item.get("source_run_id")
-            if not isinstance(source_run_id, str) or not source_run_id or source_run_id in run_id_map:
+            if (not isinstance(source_run_id, str) or not source_run_id
+                    or len(source_run_id) > 120 or source_run_id in run_id_map):
                 raise ValueError("Each agent run requires a unique source_run_id")
             _validate_timestamp(item.get("started_at"), "agent run started_at")
             status = item.get("status")
-            if status not in {"running", "completed", "failed", "cancelled", "interrupted"}:
+            if (not isinstance(status, str)
+                    or status not in {"running", "completed", "failed", "cancelled", "interrupted"}):
                 raise ValueError("Invalid agent run status in export")
             source_forecast_id = item.get("forecast_id")
             if source_forecast_id is not None and (
@@ -577,7 +580,7 @@ def import_project_history(project_id: str, payload: dict[str, Any],
 
         timestamps = [x["created_at"] for x in forecasts] + [
             x["recorded_at"] for x in actuals
-        ]
+        ] + [x["started_at"] for x in agent_runs]
         if timestamps:
             normalized = [
                 datetime.fromisoformat(value).astimezone(timezone.utc)
@@ -916,13 +919,14 @@ def record_agent_event(
     timestamp = _now()
     with _connect() as con:
         run = con.execute(
-            "SELECT status FROM agent_runs WHERE run_id=?", (run_id,)
+            "SELECT status, project_id FROM agent_runs WHERE run_id=?", (run_id,)
         ).fetchone()
         if run is None:
             raise ValueError("Unknown agent run")
         if run["status"] != "running":
             raise ValueError("Events can only be appended to a running agent run")
         event_id = _append_agent_event(con, run_id, event_type, payload, timestamp)
+        _touch_project(con, run["project_id"], timestamp)
     return {"event_id": event_id, "run_id": run_id, "occurred_at": timestamp}
 
 
@@ -937,7 +941,7 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
     with _connect() as con:
         con.execute("BEGIN IMMEDIATE")
         run = con.execute(
-            "SELECT status, task_name FROM agent_runs WHERE run_id=?", (run_id,)
+            "SELECT status, task_name, project_id FROM agent_runs WHERE run_id=?", (run_id,)
         ).fetchone()
         if run is None:
             raise ValueError("Unknown agent run")
@@ -957,6 +961,7 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
             con, run_id, "run_finished",
             {"status": status, "summary": summary}, timestamp,
         )
+        _touch_project(con, run["project_id"], timestamp)
     return {"run_id": run_id, "status": status, "finished_at": timestamp}
 
 
