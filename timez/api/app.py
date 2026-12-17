@@ -99,7 +99,10 @@ def _current_user(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required")
     try:
-        payload = jwt.decode(credentials.credentials, _secret(request), algorithms=["HS256"])
+        payload = jwt.decode(
+            credentials.credentials, _secret(request), algorithms=["HS256"],
+            issuer="timez-api", options={"require": ["exp", "iat", "sub", "iss"]},
+        )
         user_id = payload.get("sub")
         if not isinstance(user_id, str):
             raise ValueError("missing subject")
@@ -136,7 +139,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             cursor.close()
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     secret = jwt_secret if jwt_secret is not None else os.getenv("TIMEZ_JWT_SECRET")
-    auto_schema = create_schema if create_schema is not None else os.getenv("TIMEZ_ENV", "development") != "production"
+    production = os.getenv("TIMEZ_ENV") == "production"
+    if production and url.startswith("sqlite:"):
+        raise RuntimeError("Production deployments require PostgreSQL via TIMEZ_API_DATABASE_URL")
+    if production and (not secret or len(secret) < 32):
+        raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    auto_schema = create_schema if create_schema is not None else not production
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -190,7 +198,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     @app.post("/v1/workspaces", response_model=WorkspaceOutput, status_code=201)
     def create_workspace(data: WorkspaceInput, user: Annotated[User, Depends(_current_user)],
                          db: Annotated[Session, Depends(_session)]):
-        workspace = Workspace(id=str(uuid.uuid4()), name=data.name.strip(), owner_user_id=user.id)
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Workspace name must not be empty")
+        workspace = Workspace(id=str(uuid.uuid4()), name=name, owner_user_id=user.id)
         db.add(workspace)
         db.flush()
         membership = Membership(workspace_id=workspace.id, user_id=user.id, role="owner")
@@ -211,7 +222,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                        user: Annotated[User, Depends(_current_user)],
                        db: Annotated[Session, Depends(_session)]):
         _membership(db, workspace_id, user.id)
-        project = Project(id=str(uuid.uuid4()), workspace_id=workspace_id, name=data.name.strip())
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Project name must not be empty")
+        project = Project(id=str(uuid.uuid4()), workspace_id=workspace_id, name=name)
         db.add(project)
         try:
             db.commit()
