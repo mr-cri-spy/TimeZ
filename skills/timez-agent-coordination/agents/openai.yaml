@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Agent Coordination"
+  short_description: "Coordinate task claims and agent execution traces"
+  default_prompt: "Plan safe local multi-agent task claims and define the execution events each agent should record with TimeZ."
