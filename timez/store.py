@@ -5,14 +5,15 @@ import json
 import math
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from timez.estimator import Task, estimate
 
-SCHEMA_VERSION = 3
-EXPORT_VERSION = 2
+SCHEMA_VERSION = 4
+EXPORT_VERSION = 3
 
 
 def _now() -> str:
@@ -158,6 +159,52 @@ def initialize() -> None:
                 "ON actuals(forecast_id, task_name)"
             )
             con.execute("PRAGMA user_version = 3")
+            version = 3
+        if version < 4:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                run_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                forecast_id INTEGER,
+                task_name TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN (
+                    'running', 'completed', 'failed', 'cancelled', 'interrupted'
+                )),
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                summary TEXT,
+                FOREIGN KEY(forecast_id) REFERENCES forecasts(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_runs_project
+                ON agent_runs(project_id, started_at DESC);
+            CREATE TABLE IF NOT EXISTS agent_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                FOREIGN KEY(run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_events_run
+                ON agent_events(run_id, event_id);
+            CREATE TABLE IF NOT EXISTS task_claims (
+                project_id TEXT NOT NULL,
+                forecast_id INTEGER NOT NULL,
+                task_name TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE,
+                agent_name TEXT NOT NULL,
+                claimed_at TEXT NOT NULL,
+                lease_until TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN (
+                    'active', 'completed', 'released', 'expired'
+                )),
+                PRIMARY KEY(project_id, forecast_id, task_name),
+                FOREIGN KEY(forecast_id) REFERENCES forecasts(id),
+                FOREIGN KEY(run_id) REFERENCES agent_runs(run_id)
+            );
+            """)
+            con.execute("PRAGMA user_version = 4")
 
 
 def _touch_project(
