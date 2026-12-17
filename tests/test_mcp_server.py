@@ -20,6 +20,7 @@ def test_estimate_and_compare(tmp_path, monkeypatch):
     )
     after = mcp_server.compare_forecast_actual("demo")
     assert after["tasks"][0]["variance_hours"] == 0.5
+    assert after["tasks"][0]["evidence_records"] == 1
     report = mcp_server.calibration_report("demo")
     assert report["sample_count"] == 1
     assert report["evidence_backed_samples"] == 1
