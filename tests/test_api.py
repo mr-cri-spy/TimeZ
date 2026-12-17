@@ -135,6 +135,12 @@ def test_production_requires_postgres_and_strong_jwt_secret(tmp_path, monkeypatc
     monkeypatch.setenv("TIMEZ_ENV", "production")
     with pytest.raises(RuntimeError, match="PostgreSQL"):
         create_app(f"sqlite:///{tmp_path / 'unsafe.db'}", jwt_secret=SECRET)
+    with pytest.raises(RuntimeError, match="Alembic"):
+        create_app("postgresql+psycopg://timez:unused@localhost/timez",
+                   jwt_secret=SECRET, create_schema=True)
+    with pytest.raises(RuntimeError, match="strong TIMEZ_JWT_SECRET"):
+        create_app("postgresql+psycopg://timez:unused@localhost/timez",
+                   jwt_secret="too-short")
 
 
 def test_workspace_audit_records_resource_creation(tmp_path):
