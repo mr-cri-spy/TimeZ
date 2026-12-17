@@ -18,6 +18,7 @@ Use this skill when managing a project's accumulated forecasts and actual execut
 
 ## Available MCP workflows
 
+- list_projects: discover exact project IDs before performing project-specific operations.
 - export_project_history: create a versioned JSON export for backup or migration.
 - import_project_history: restore an export. Existing destination records are protected by default; replacement requires explicit replace_existing=true.
 - manage_project_retention: preview is the default. Only set dry_run=false after the user explicitly asks to delete eligible old records.
