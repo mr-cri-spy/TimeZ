@@ -616,14 +616,13 @@ $("invite-form").addEventListener("submit", async (event) => {
 $("accept-invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    await api("/v1/invites/accept", {
+    const accepted = await api("/v1/invites/accept", {
       method: "POST", body: { token: $("accept-invite-token").value.trim() },
     });
     $("accept-invite-token").value = "";
     state.workspaces = await api("/v1/workspaces");
     clearSelect($("workspace-select"), "Choose workspace");
     state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
-    const accepted = await Promise.resolve(true);
     const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id) ||
       state.workspaces.find((workspace) => workspace.role !== "owner");
     if (joined) {
