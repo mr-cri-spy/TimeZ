@@ -13,6 +13,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
@@ -463,6 +464,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return [ForecastOutput(id=f.id, project_id=f.project_id, estimate=f.estimate,
                                tasks=f.tasks, created_at=f.created_at) for f in rows]
 
+    dashboard_dir = Path(__file__).resolve().parents[2] / "dashboard"
+    if dashboard_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(dashboard_dir), html=True), name="dashboard")
     return app
 
 
