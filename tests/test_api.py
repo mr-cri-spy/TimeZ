@@ -1,8 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 
 from timez.api.app import create_app
+from timez.api.models import Membership, User
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -171,3 +172,34 @@ def test_audit_events_are_not_visible_to_non_members(tmp_path):
             f"/v1/workspaces/{workspace['id']}/audit-events", headers=outsider
         )
         assert response.status_code == 404
+
+
+def test_workspace_audit_feed_is_owner_only(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "audit-owner@example.com")
+        member = _register_and_login(client, "audit-member@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Role protected"}, headers=owner
+        ).json()
+        with client.app.state.session_factory() as db:
+            member_id = db.scalar(
+                select(User.id).where(User.email == "audit-member@example.com")
+            )
+            db.add(Membership(
+                workspace_id=workspace["id"], user_id=member_id, role="member"
+            ))
+            db.commit()
+        response = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=member
+        )
+        assert response.status_code == 403
+
+
+def test_tampered_access_token_is_rejected(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        token = headers["Authorization"].split()[1]
+        parts = token.split(".")
+        parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
+        tampered = {"Authorization": f"Bearer {'.'.join(parts)}"}
+        assert client.get("/v1/me", headers=tampered).status_code == 401
