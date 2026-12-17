@@ -105,8 +105,8 @@ def actuals_for_project(project_id: str) -> list[dict[str, Any]]:
         rows = con.execute(
             """SELECT task_name, SUM(actual_hours) AS actual_hours,
                       COUNT(*) AS records, MAX(recorded_at) AS last_recorded,
-                      SUM(CASE WHEN evidence_ref IS NOT NULL AND evidence_ref != '' THEN 1 ELSE 0 END)
-                        AS evidenced_records
+                      SUM(CASE WHEN evidence_ref IS NOT NULL AND evidence_ref != ''
+                               THEN 1 ELSE 0 END) AS evidenced_records
                FROM actuals WHERE project_id=? GROUP BY task_name ORDER BY task_name""",
             (project_id,),
         ).fetchall()
