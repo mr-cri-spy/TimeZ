@@ -465,7 +465,7 @@ function showInviteToken(token) {
 async function refreshAll() {
   if (!state.workspaceId) return;
   await loadProjects();
-  await Promise.all([loadCalibration(), loadAudit()]);
+  await Promise.all([loadCalibration(), loadAudit(), loadTeam()]);
   toast("Workspace data refreshed");
 }
 
@@ -606,8 +606,8 @@ $("invite-form").addEventListener("submit", async (event) => {
       method: "POST", body: { email: $("invite-email").value.trim(), role: $("invite-role").value },
     });
     $("invite-email").value = "";
-    showInviteToken(invite.token);
     await loadTeam();
+    showInviteToken(invite.token);
     await loadAudit();
     toast("Invite created");
   } catch (error) { setError("team-error", error.message); }
