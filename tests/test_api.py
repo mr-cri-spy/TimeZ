@@ -124,7 +124,7 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
         names = inspect(engine).get_table_names()
         expected = {
             "users", "workspaces", "workspace_memberships", "workspace_projects",
-            "workspace_forecasts", "workspace_audit_events",
+            "workspace_forecasts", "workspace_audit_events", "workspace_actuals",
         }
         assert expected.issubset(names)
     finally:
@@ -209,3 +209,69 @@ def test_tampered_access_token_is_rejected(tmp_path):
         parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
         tampered = {"Authorization": f"Bearer {'.'.join(parts)}"}
         assert client.get("/v1/me", headers=tampered).status_code == 401
+
+
+def test_actuals_and_workspace_calibration_are_forecast_linked(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Execution"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Actuals project"}, headers=headers,
+        ).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        ).json()
+        base = (
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}"
+            f"/forecasts/{forecast['id']}"
+        )
+        recorded = client.post(
+            f"{base}/actuals",
+            json={"task_name": "api", "actual_hours": 2.5,
+                  "evidence_ref": "commit:abc123", "notes": "Reviewed"},
+            headers=headers,
+        )
+        assert recorded.status_code == 201
+        assert recorded.json()["actual_hours"] == 2.5
+        assert len(client.get(f"{base}/actuals", headers=headers).json()) == 1
+        calibration = client.get(
+            f"/v1/workspaces/{workspace['id']}/calibration", headers=headers
+        )
+        assert calibration.status_code == 200
+        assert calibration.json()["sample_count"] == 1
+        assert calibration.json()["evidence_completeness_score"] == 1.0
+
+
+def test_actual_record_rejects_unforecasted_task_and_negative_hours(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Validation"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Validation project"}, headers=headers,
+        ).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        ).json()
+        base = (
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}"
+            f"/forecasts/{forecast['id']}/actuals"
+        )
+        unknown = client.post(
+            base, json={"task_name": "not-in-forecast", "actual_hours": 2},
+            headers=headers,
+        )
+        negative = client.post(
+            base, json={"task_name": "api", "actual_hours": -1}, headers=headers,
+        )
+        assert unknown.status_code == 422
+        assert negative.status_code == 422
