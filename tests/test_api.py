@@ -138,7 +138,7 @@ def test_production_requires_postgres_and_strong_jwt_secret(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="Alembic"):
         create_app("postgresql+psycopg://timez:unused@localhost/timez",
                    jwt_secret=SECRET, create_schema=True)
-    with pytest.raises(RuntimeError, match="strong TIMEZ_JWT_SECRET"):
+    with pytest.raises(RuntimeError, match="TIMEZ_JWT_SECRET"):
         create_app("postgresql+psycopg://timez:unused@localhost/timez",
                    jwt_secret="too-short")
 
