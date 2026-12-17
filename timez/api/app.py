@@ -14,8 +14,10 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import create_engine, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -297,6 +299,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raise RuntimeError("Production schema changes must be applied with Alembic")
     if production and (not secret or len(secret) < 32):
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    allowed_hosts = [
+        host.strip() for host in os.getenv("TIMEZ_ALLOWED_HOSTS", "").split(",")
+        if host.strip()
+    ]
+    if production and not allowed_hosts:
+        raise RuntimeError("Production requires TIMEZ_ALLOWED_HOSTS")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
     sqlite_file = None
