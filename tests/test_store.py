@@ -130,3 +130,44 @@ def test_agent_traces_survive_project_export_import(tmp_path, monkeypatch):
     assert store.project_history("restored")["agent_runs"][0]["source_run_id"] == (
         restored_run["run_id"]
     )
+
+
+def test_active_agent_run_imports_as_interrupted_without_lease(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "active-export"))
+    forecast_id = _forecast_for_claim("source")
+    claim = store.claim_agent_task("source", forecast_id, "api", "agent-active", 15)
+    exported = store.project_history("source")
+    store.import_project_history("restored", exported)
+    imported_run = store.list_agent_runs("restored")[0]
+    assert imported_run["status"] == "interrupted"
+    with store._connect() as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM task_claims WHERE project_id='restored'"
+        ).fetchone()[0] == 0
+
+
+def test_project_deletion_removes_agent_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "delete-runs"))
+    forecast_id = _forecast_for_claim("demo")
+    store.claim_agent_task("demo", forecast_id, "api", "agent", 15)
+    deleted = store.delete_project_history("demo")
+    assert deleted == {
+        "forecasts_deleted": 1, "actuals_deleted": 0, "agent_runs_deleted": 1
+    }
+    assert store.list_agent_runs("demo") == []
+
+
+def test_retention_removes_agent_runs_for_expired_forecast(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "retention-runs"))
+    forecast_id = _forecast_for_claim("demo")
+    claim = store.claim_agent_task("demo", forecast_id, "api", "agent", 15)
+    old = (datetime.now(timezone.utc) - timedelta(days=100)).isoformat()
+    with store._connect() as con:
+        con.execute("UPDATE forecasts SET created_at=? WHERE id=?", (old, forecast_id))
+    preview = store.retention_preview("demo", 30)
+    assert preview["agent_runs_eligible"] == 1
+    deleted = store.retention_cleanup("demo", 30)
+    assert deleted["agent_runs_deleted"] == 1
+    assert store.get_agent_run_trace(claim["run_id"]) is None
