@@ -15,9 +15,12 @@ def test_estimate_and_compare(tmp_path, monkeypatch):
     assert forecast["estimate"]["expected_hours"] == 2
     before = mcp_server.compare_forecast_actual("demo")
     assert before["actual_task_count"] == 0
-    mcp_server.record_execution_actual("demo", "api", 2.5, "commit:abc123")
+    mcp_server.record_execution_actual(
+        "demo", "api", 2.5, "commit:abc123", "verified", forecast["forecast_id"]
+    )
     after = mcp_server.compare_forecast_actual("demo")
     assert after["tasks"][0]["variance_hours"] == 0.5
+    assert after["tasks"][0]["evidence_records"] == 1
     report = mcp_server.calibration_report("demo")
     assert report["sample_count"] == 1
     assert report["evidence_backed_samples"] == 1
@@ -32,8 +35,10 @@ def test_project_lifecycle_tools(tmp_path, monkeypatch):
     monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "lifecycle"))
     tasks = [{"name": "api", "optimistic_hours": 1, "likely_hours": 2,
               "pessimistic_hours": 3}]
-    mcp_server.estimate_project("demo", json.dumps(tasks))
-    mcp_server.record_execution_actual("demo", "api", 2.5, "commit:abc")
+    forecast = mcp_server.estimate_project("demo", json.dumps(tasks))
+    mcp_server.record_execution_actual(
+        "demo", "api", 2.5, "commit:abc", "verified", forecast["forecast_id"]
+    )
     exported = mcp_server.export_project_history("demo")
     assert len(exported["forecasts"]) == 1
     with pytest.raises(ValueError, match="confirm=true"):

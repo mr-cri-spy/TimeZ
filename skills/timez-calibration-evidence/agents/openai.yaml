@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Calibration Evidence"
+  short_description: "Link actuals to forecasts and assess calibration"
+  default_prompt: "Review TimeZ forecast-linked outcomes and explain calibration, interval coverage, and evidence completeness without overstating the sample quality."

@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from timez.estimator import Task, estimate
+from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
 from timez import store
 
@@ -69,7 +70,8 @@ def estimate_project(project_id: str, tasks_json: str,
 
 @mcp.tool()
 def record_execution_actual(project_id: str, task_name: str, actual_hours: float,
-                            evidence_ref: str = "", notes: str = "") -> dict[str, Any]:
+                            evidence_ref: str = "", notes: str = "",
+                            forecast_id: int | None = None) -> dict[str, Any]:
     """Record observed effort for a completed or partially completed task.
 
     Use evidence_ref for a commit, PR, issue, time log, or other verifiable reference.
@@ -81,10 +83,17 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
         raise ValueError("actual_hours must be finite and between 0 and 1,000,000")
     if len(evidence_ref) > 500 or len(notes) > 2000:
         raise ValueError("evidence_ref or notes exceeds its length limit")
-    record_id = store.record_actual(project_id, task_name, actual_hours,
-                                    evidence_ref or None, notes or None)
+    if forecast_id is not None and (
+            isinstance(forecast_id, bool) or not isinstance(forecast_id, int)
+            or forecast_id < 1):
+        raise ValueError("forecast_id must be a positive integer")
+    record_id = store.record_actual(
+        project_id, task_name, actual_hours, evidence_ref or None, notes or None,
+        forecast_id=forecast_id,
+    )
     return {"record_id": record_id, "project_id": project_id, "task_name": task_name,
-            "actual_hours": actual_hours, "evidence_attached": bool(evidence_ref)}
+            "actual_hours": actual_hours, "forecast_id": forecast_id,
+            "evidence_attached": bool(evidence_ref)}
 
 
 @mcp.tool()
@@ -95,7 +104,10 @@ def compare_forecast_actual(project_id: str) -> dict[str, Any]:
     if forecast is None:
         return {"project_id": project_id, "found": False,
                 "message": "No forecast exists. Call estimate_project first."}
-    actuals = {row["task_name"]: row for row in store.actuals_for_project(project_id)}
+    actuals = {
+        row["task_name"]: row
+        for row in store.actuals_for_forecast(project_id, forecast["id"])
+    }
     rows = []
     for task in forecast["tasks"]:
         expected = (task["optimistic_hours"] + 4 * task["likely_hours"]
@@ -105,38 +117,24 @@ def compare_forecast_actual(project_id: str) -> dict[str, Any]:
             "task_name": task["name"], "forecast_hours": round(expected, 2),
             "actual_hours": round(actual["actual_hours"], 2) if actual else None,
             "variance_hours": round(actual["actual_hours"] - expected, 2) if actual else None,
-            "evidence_records": actual["evidenced_records"] if actual else 0,
+            "evidence_records": actual["evidence_ref_count"] if actual else 0,
             "status": "actual-recorded" if actual else "awaiting-actual",
         })
     return {"project_id": project_id, "found": True, "forecast_id": forecast["id"],
             "tasks": rows, "actual_task_count": sum(r["actual_hours"] is not None for r in rows),
             "forecast_task_count": len(rows),
+            "unlinked_legacy_actual_count": store.unlinked_actual_count(project_id),
             "interpretation": "Positive variance means actual effort exceeded forecast. "
-                              "Only recorded tasks are compared; this is not a calibrated model."}
+                              "Only actuals explicitly linked to this forecast are compared. "
+                              "Legacy unlinked actuals are excluded to avoid false matching."}
 
 
 @mcp.tool()
 def calibration_report(project_id: str) -> dict[str, Any]:
-    """Summarize forecast accuracy from the latest forecast and recorded task actuals."""
-    comparison = compare_forecast_actual(project_id)
-    if not comparison.get("found"):
-        return comparison
-    measured = [r for r in comparison["tasks"]
-                if r["actual_hours"] is not None and r["forecast_hours"] > 0]
-    if not measured:
-        return {"project_id": project_id, "sample_count": 0,
-                "message": "Record actual task effort before calibration can be assessed."}
-    errors = [(r["actual_hours"] - r["forecast_hours"]) / r["forecast_hours"]
-              for r in measured]
-    return {
-        "project_id": project_id, "sample_count": len(measured),
-        "mean_absolute_percentage_error": round(sum(abs(e) for e in errors) / len(errors), 4),
-        "mean_signed_percentage_error": round(sum(errors) / len(errors), 4),
-        "evidence_backed_samples": sum(r["evidence_records"] > 0 for r in measured),
-        "warning": "Descriptive metrics only. Small or non-comparable samples are not "
-                   "a reliable basis for changing the estimation model.",
-    }
-
+    """Evaluate all forecast-linked task outcomes and produce exploratory calibration bins."""
+    project_id = _identifier(project_id, "project_id")
+    metrics = evaluate_calibration(store.calibration_samples(project_id))
+    return {"project_id": project_id, **metrics}
 
 @mcp.tool()
 def export_project_history(project_id: str) -> dict[str, Any]:

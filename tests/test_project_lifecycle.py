@@ -46,10 +46,12 @@ def test_schema_migration_preserves_v1_records(tmp_path, monkeypatch):
     store.initialize()
     assert store.latest_forecast("legacy")["estimate"] == {}
     with store._connect() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
         assert migrated.execute(
             "SELECT project_id FROM projects WHERE project_id='legacy'"
         ).fetchone()[0] == "legacy"
+        columns = {row[1] for row in migrated.execute("PRAGMA table_info(actuals)")}
+        assert "forecast_id" in columns
 
 
 def test_export_import_is_atomic_and_protects_existing_records(tmp_path, monkeypatch):
