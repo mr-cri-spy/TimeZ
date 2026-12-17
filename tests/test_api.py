@@ -283,3 +283,22 @@ def test_dashboard_is_served_by_hosted_api(tmp_path):
         assert response.status_code == 200
         assert "Engineering intelligence" in response.text
         assert client.get("/app.js").status_code == 200
+
+
+def test_forecast_api_rejects_invalid_task_shapes(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Strict input"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Schema project"}, headers=headers,
+        ).json()
+        url = f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts"
+        extra = client.post(url, json={"tasks": [{"name": "api", "optimistic_hours": 1,
+            "likely_hours": 2, "pessimistic_hours": 3, "unexpected": "value"}]}, headers=headers)
+        invalid_risk = client.post(url, json={"tasks": [{"name": "api", "optimistic_hours": 1,
+            "likely_hours": 2, "pessimistic_hours": 3, "risk": 2}]}, headers=headers)
+        assert extra.status_code == 422
+        assert invalid_risk.status_code == 422
