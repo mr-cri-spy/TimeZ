@@ -275,3 +275,11 @@ def test_actual_record_rejects_unforecasted_task_and_negative_hours(tmp_path):
         )
         assert unknown.status_code == 422
         assert negative.status_code == 422
+
+
+def test_dashboard_is_served_by_hosted_api(tmp_path):
+    with _client(tmp_path) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Engineering intelligence" in response.text
+        assert client.get("/app.js").status_code == 200
