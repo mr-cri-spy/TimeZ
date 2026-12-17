@@ -1,4 +1,4 @@
-# TimeZ Agent Plugin (v0.4)
+# TimeZ Agent Plugin (v0.5)
 
 TimeZ packages portable skills and MCP tools using the Agent Plugins 1.0.0 layout:
 - `plugin.json`: plugin identity and version.
@@ -21,9 +21,10 @@ A compatible host must support Agent Plugins 1.0.0 and stdio MCP. Host-specific 
 - `list_projects`: discover local project IDs, timestamps, and record counts.
 - `estimate_project`: validate tasks, compute PERT estimates, persist a forecast.
 - `schedule_project`: calculate dependency-aware task windows, slack, and a critical-path forecast.
-- `record_execution_actual`: record observed task effort and optional evidence reference.
+- `record_execution_actual`: record observed task effort and optional evidence reference; include the originating forecast_id for valid calibration.
 - `compare_forecast_actual`: compare the latest forecast with accumulated actuals.
-- `calibration_report`: report descriptive error metrics from available samples.
+- `calibration_report`: evaluate forecast-linked outcomes, interval coverage, metadata completeness, and exploratory calibration bins.
+- `run_calibration_benchmark.py`: run the deterministic synthetic metric fixture from the repository root.
 - `export_project_history`: export complete project history in a versioned JSON envelope.
 - `import_project_history`: validate and atomically restore an export. Existing destination records are protected unless replacement is explicitly requested.
 - `manage_project_retention`: preview old records by default; deletion requires dry_run=false.
@@ -33,7 +34,7 @@ A compatible host must support Agent Plugins 1.0.0 and stdio MCP. Host-specific 
 
 Records are local and opt-in. By default they are stored in `~/.timez/timez.sqlite3`; set `TIMEZ_DATA_DIR` to select another local directory. The directory is restricted to owner access (0700) and the database to owner read/write (0600) where supported. SQLite is not a multi-user server or a tenant-isolation boundary.
 
-The database uses forward-only schema migrations tracked by SQLite `user_version`. Project exports include the export format version, forecasts, actuals, and original record timestamps. Imports are bounded, validated, and transactional. They do not overwrite an existing destination unless `replace_existing=true`. Replacement, retention cleanup, and project deletion are destructive; export first and obtain explicit user approval.
+The database uses forward-only schema migrations tracked by SQLite `user_version` (currently version 3). Actual effort records can reference their originating forecast version. Calibration excludes unlinked legacy records rather than guessing which forecast they belong to. Project exports preserve forecast links and imports remap source IDs transactionally. Project exports include the export format version, forecasts, actuals, and original record timestamps. Imports are bounded, validated, and transactional. They do not overwrite an existing destination unless `replace_existing=true`. Replacement, retention cleanup, and project deletion are destructive; export first and obtain explicit user approval.
 
 Retention is scoped to one project and uses a day-based cutoff. Preview is the default. Deleting records changes later comparisons and calibration summaries. SQLite WAL sidecar files and backups may contain historical data; deleting rows is not a guarantee of forensic erasure. Apply your OS-level backup and retention policy as well.
 
