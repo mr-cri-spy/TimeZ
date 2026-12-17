@@ -210,5 +210,81 @@ def schedule_project(project_id: str, tasks_json: str) -> dict[str, Any]:
     }
 
 
+@mcp.tool()
+def claim_agent_task(project_id: str, forecast_id: int, task_name: str,
+                     agent_name: str, lease_minutes: int = 30) -> dict[str, Any]:
+    """Atomically claim a forecast task for one agent and create a trace run.
+
+    A second agent cannot claim the same task while the current lease is active.
+    Leases expire automatically; use renew_agent_task_claim to extend the lease.
+    """
+    project_id = _identifier(project_id, "project_id")
+    task_name = _identifier(task_name, "task_name")
+    agent_name = _identifier(agent_name, "agent_name")
+    if isinstance(forecast_id, bool) or not isinstance(forecast_id, int) or forecast_id < 1:
+        raise ValueError("forecast_id must be a positive integer")
+    return store.claim_agent_task(
+        project_id, forecast_id, task_name, agent_name, lease_minutes
+    )
+
+
+@mcp.tool()
+def renew_agent_task_claim(run_id: str, lease_minutes: int = 30) -> dict[str, Any]:
+    """Renew a still-active task lease. An expired lease cannot be revived."""
+    run_id = _identifier(run_id, "run_id")
+    return store.renew_agent_task_claim(run_id, lease_minutes)
+
+
+@mcp.tool()
+def record_agent_event(run_id: str, event_type: str,
+                       payload_json: str) -> dict[str, Any]:
+    """Append a small structured event to a running agent trace.
+
+    Allowed event types: progress, tool_call, tool_result, decision, checkpoint,
+    approval_requested, approval_resolved, error, note.
+    Do not send secrets, credentials, personal data, or large raw tool outputs.
+    """
+    run_id = _identifier(run_id, "run_id")
+    allowed = {
+        "progress", "tool_call", "tool_result", "decision", "checkpoint",
+        "approval_requested", "approval_resolved", "error", "note",
+    }
+    if not isinstance(event_type, str) or event_type not in allowed:
+        raise ValueError("Unsupported agent event_type")
+    if len(payload_json.encode("utf-8")) > 16384:
+        raise ValueError("event payload exceeds 16 KB")
+    payload = json.loads(payload_json)
+    return store.record_agent_event(run_id, event_type, payload)
+
+
+@mcp.tool()
+def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, Any]:
+    """Finish an agent run and release its task claim.
+
+    status must be completed, failed, or cancelled.
+    """
+    run_id = _identifier(run_id, "run_id")
+    if not isinstance(summary, str) or len(summary) > 2000:
+        raise ValueError("summary must be a string of at most 2000 characters")
+    return store.finish_agent_run(run_id, status, summary)
+
+
+@mcp.tool()
+def get_agent_run_trace(run_id: str) -> dict[str, Any]:
+    """Retrieve one run's metadata and ordered structured event history."""
+    run_id = _identifier(run_id, "run_id")
+    trace = store.get_agent_run_trace(run_id)
+    if trace is None:
+        return {"found": False, "run_id": run_id}
+    return {"found": True, **trace}
+
+
+@mcp.tool()
+def list_agent_runs(project_id: str) -> list[dict[str, Any]]:
+    """List agent run summaries for a project without returning event payloads."""
+    project_id = _identifier(project_id, "project_id")
+    return store.list_agent_runs(project_id)
+
+
 if __name__ == "__main__":
     mcp.run()

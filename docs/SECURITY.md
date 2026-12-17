@@ -8,6 +8,10 @@ TimeZ skills are advisory workflows, not a security certification. The local MCP
 - Require human confirmation for destructive, financial, external-publication, permission, or production actions.
 - Enforce authorization and tenant isolation server-side; prompts and project IDs are not access controls.
 - Local SQLite storage is single-user developer-preview storage, not a multi-user or tenant-isolation boundary.
+- Task claims are atomic only for processes sharing one SQLite database on one host; they are not distributed locks.
+- Agent event payloads are bounded, but the host cannot determine whether a user-provided evidence reference is truthful. Never store secrets, credentials, personal data, or large raw tool outputs in traces.
+- Project exports include agent run events. Treat exports as potentially sensitive operational records and protect backups accordingly.
+- Active task leases are not restored during import; imported running sessions are marked interrupted and must claim work again.
 - The MCP process is not sandboxed by the Agent Plugin package format.
 - File permissions are tightened to owner-only where supported; this does not protect against the same OS user or a compromised host process.
 - Run dependency, secret, static-analysis, and runtime tests appropriate to the project.

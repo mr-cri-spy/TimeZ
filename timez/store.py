@@ -5,14 +5,15 @@ import json
 import math
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from timez.estimator import Task, estimate
 
-SCHEMA_VERSION = 3
-EXPORT_VERSION = 2
+SCHEMA_VERSION = 4
+EXPORT_VERSION = 3
 
 
 def _now() -> str:
@@ -158,6 +159,52 @@ def initialize() -> None:
                 "ON actuals(forecast_id, task_name)"
             )
             con.execute("PRAGMA user_version = 3")
+            version = 3
+        if version < 4:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                run_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                forecast_id INTEGER,
+                task_name TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN (
+                    'running', 'completed', 'failed', 'cancelled', 'interrupted'
+                )),
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                summary TEXT,
+                FOREIGN KEY(forecast_id) REFERENCES forecasts(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_runs_project
+                ON agent_runs(project_id, started_at DESC);
+            CREATE TABLE IF NOT EXISTS agent_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                FOREIGN KEY(run_id) REFERENCES agent_runs(run_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_events_run
+                ON agent_events(run_id, event_id);
+            CREATE TABLE IF NOT EXISTS task_claims (
+                project_id TEXT NOT NULL,
+                forecast_id INTEGER NOT NULL,
+                task_name TEXT NOT NULL,
+                run_id TEXT NOT NULL UNIQUE,
+                agent_name TEXT NOT NULL,
+                claimed_at TEXT NOT NULL,
+                lease_until TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN (
+                    'active', 'completed', 'released', 'expired'
+                )),
+                PRIMARY KEY(project_id, forecast_id, task_name),
+                FOREIGN KEY(forecast_id) REFERENCES forecasts(id),
+                FOREIGN KEY(run_id) REFERENCES agent_runs(run_id)
+            );
+            """)
+            con.execute("PRAGMA user_version = 4")
 
 
 def _touch_project(
@@ -318,6 +365,18 @@ def project_history(project_id: str) -> dict[str, Any]:
             """SELECT task_name, actual_hours, evidence_ref, notes, recorded_at, forecast_id
                FROM actuals WHERE project_id=? ORDER BY id""", (project_id,)
         ).fetchall()
+        runs = con.execute(
+            """SELECT run_id, forecast_id, task_name, agent_name, status,
+                      started_at, finished_at, summary
+               FROM agent_runs WHERE project_id=? ORDER BY started_at, run_id""",
+            (project_id,),
+        ).fetchall()
+        events = con.execute(
+            """SELECT e.run_id, e.event_type, e.payload_json, e.occurred_at
+               FROM agent_events e JOIN agent_runs r ON r.run_id=e.run_id
+               WHERE r.project_id=? ORDER BY e.event_id""",
+            (project_id,),
+        ).fetchall()
     return {
         "format": "timez-project-history",
         "export_version": EXPORT_VERSION,
@@ -329,6 +388,18 @@ def project_history(project_id: str) -> dict[str, Any]:
             for row in forecasts
         ],
         "actuals": [dict(row) for row in actuals],
+        "agent_runs": [
+            {"source_run_id": row["run_id"], "forecast_id": row["forecast_id"],
+             "task_name": row["task_name"], "agent_name": row["agent_name"],
+             "status": row["status"], "started_at": row["started_at"],
+             "finished_at": row["finished_at"], "summary": row["summary"]}
+            for row in runs
+        ],
+        "agent_events": [
+            {"source_run_id": row["run_id"], "event_type": row["event_type"],
+             "payload": json.loads(row["payload_json"]), "occurred_at": row["occurred_at"]}
+            for row in events
+        ],
     }
 
 
@@ -339,16 +410,20 @@ def import_project_history(project_id: str, payload: dict[str, Any],
     if not isinstance(payload, dict) or payload.get("format") != "timez-project-history":
         raise ValueError("Unsupported TimeZ export format")
     export_version = payload.get("export_version")
-    if export_version not in (1, EXPORT_VERSION):
+    if export_version not in (1, 2, EXPORT_VERSION):
         raise ValueError("Unsupported export version")
     if not isinstance(payload.get("project_id"), str) or not payload["project_id"].strip():
         raise ValueError("Export project_id is required")
     _validate_timestamp(payload.get("exported_at"), "exported_at")
     forecasts = payload.get("forecasts")
     actuals = payload.get("actuals")
-    if not isinstance(forecasts, list) or not isinstance(actuals, list):
+    agent_runs = payload.get("agent_runs", [])
+    agent_events = payload.get("agent_events", [])
+    if (not isinstance(forecasts, list) or not isinstance(actuals, list)
+            or not isinstance(agent_runs, list) or not isinstance(agent_events, list)):
         raise ValueError("Export forecasts and actuals must be arrays")
-    if len(forecasts) > 10000 or len(actuals) > 100000:
+    if (len(forecasts) > 10000 or len(actuals) > 100000
+            or len(agent_runs) > 100000 or len(agent_events) > 1_000_000):
         raise ValueError("Export exceeds the supported record limits")
     for item in forecasts:
         if (not isinstance(item, dict) or not isinstance(item.get("tasks"), list)
@@ -384,14 +459,17 @@ def import_project_history(project_id: str, payload: dict[str, Any],
     with _connect() as con:
         existing = con.execute(
             """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
-                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
-            (project_id, project_id),
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM agent_runs WHERE project_id=?)""",
+            (project_id, project_id, project_id),
         ).fetchone()[0]
         if existing and not replace_existing:
             raise ValueError(
                 "Project already has records; set replace_existing=true to replace them"
             )
         if replace_existing:
+            con.execute("DELETE FROM task_claims WHERE project_id=?", (project_id,))
+            con.execute("DELETE FROM agent_runs WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
@@ -425,9 +503,89 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                  item.get("evidence_ref"), item.get("notes"), item["recorded_at"],
                  forecast_id_map.get(source_forecast_id)),
             )
+        run_id_map: dict[str, str] = {}
+        for item in agent_runs:
+            if not isinstance(item, dict):
+                raise ValueError("Agent run entry must be an object")
+            source_run_id = item.get("source_run_id")
+            if (not isinstance(source_run_id, str) or not source_run_id
+                    or len(source_run_id) > 120 or source_run_id in run_id_map):
+                raise ValueError("Each agent run requires a unique source_run_id")
+            _validate_timestamp(item.get("started_at"), "agent run started_at")
+            status = item.get("status")
+            valid_statuses = {"running", "completed", "failed", "cancelled", "interrupted"}
+            if not isinstance(status, str) or status not in valid_statuses:
+                raise ValueError("Invalid agent run status in export")
+            source_forecast_id = item.get("forecast_id")
+            if source_forecast_id is not None and (
+                    isinstance(source_forecast_id, bool)
+                    or not isinstance(source_forecast_id, int)
+                    or source_forecast_id not in forecast_id_map):
+                raise ValueError("Agent run references an invalid or missing forecast")
+            task_name = item.get("task_name")
+            agent_name = item.get("agent_name")
+            summary = item.get("summary")
+            invalid_task = not isinstance(task_name, str) or not task_name or len(task_name) > 120
+            invalid_agent = (
+                not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
+            )
+            invalid_summary = summary is not None and (
+                not isinstance(summary, str) or len(summary) > 2000
+            )
+            if invalid_task or invalid_agent or invalid_summary:
+                raise ValueError("Invalid agent run metadata in export")
+            if source_forecast_id is not None:
+                restored_forecast = con.execute(
+                    "SELECT tasks_json FROM forecasts WHERE id=?",
+                    (forecast_id_map[source_forecast_id],),
+                ).fetchone()
+                if task_name not in {task.get("name") for task in json.loads(restored_forecast[0])}:
+                    raise ValueError("Agent run task_name is not present in its forecast")
+            new_run_id = str(uuid.uuid4())
+            run_id_map[source_run_id] = new_run_id
+            finished_at = item.get("finished_at")
+            if finished_at is not None:
+                _validate_timestamp(finished_at, "agent run finished_at")
+            imported_status = "interrupted" if status == "running" else status
+            if status == "running":
+                finished_at = _now()
+                summary = "Imported from an active run; original lease was not restored."
+            con.execute(
+                """INSERT INTO agent_runs(
+                       run_id, project_id, forecast_id, task_name, agent_name, status,
+                       started_at, finished_at, summary
+                   ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (new_run_id, project_id, forecast_id_map.get(source_forecast_id),
+                 task_name, agent_name, imported_status, item["started_at"],
+                 finished_at, summary),
+            )
+        for item in agent_events:
+            if not isinstance(item, dict):
+                raise ValueError("Agent event entry must be an object")
+            source_run_id = item.get("source_run_id")
+            if not isinstance(source_run_id, str) or source_run_id not in run_id_map:
+                raise ValueError("Agent event references a run missing from this export")
+            event_type = item.get("event_type")
+            event_payload = item.get("payload")
+            allowed_events = {
+                "progress", "tool_call", "tool_result", "decision", "checkpoint",
+                "approval_requested", "approval_resolved", "error", "note",
+                "task_claimed", "lease_expired", "lease_renewed", "run_finished",
+            }
+            if (not isinstance(event_type, str) or event_type not in allowed_events
+                    or not isinstance(event_payload, dict)):
+                raise ValueError("Invalid agent event in export")
+            encoded = json.dumps(event_payload, allow_nan=False)
+            if len(encoded.encode("utf-8")) > 16384:
+                raise ValueError("Imported agent event exceeds 16 KB")
+            _validate_timestamp(item.get("occurred_at"), "agent event occurred_at")
+            _append_agent_event(
+                con, run_id_map[source_run_id], event_type, event_payload, item["occurred_at"]
+            )
+
         timestamps = [x["created_at"] for x in forecasts] + [
             x["recorded_at"] for x in actuals
-        ]
+        ] + [x["started_at"] for x in agent_runs]
         if timestamps:
             normalized = [
                 datetime.fromisoformat(value).astimezone(timezone.utc)
@@ -435,7 +593,12 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             ]
             _touch_project(con, project_id, min(normalized).isoformat(),
                            max(normalized).isoformat())
-    return {"forecasts_imported": len(forecasts), "actuals_imported": len(actuals)}
+    return {
+        "forecasts_imported": len(forecasts),
+        "actuals_imported": len(actuals),
+        "agent_runs_imported": len(agent_runs),
+        "agent_events_imported": len(agent_events),
+    }
 
 
 def delete_project_history(project_id: str) -> dict[str, int]:
@@ -448,10 +611,16 @@ def delete_project_history(project_id: str) -> dict[str, int]:
         actuals = con.execute(
             "SELECT COUNT(*) FROM actuals WHERE project_id=?", (project_id,)
         ).fetchone()[0]
+        agent_runs = con.execute(
+            "SELECT COUNT(*) FROM agent_runs WHERE project_id=?", (project_id,)
+        ).fetchone()[0]
+        con.execute("DELETE FROM task_claims WHERE project_id=?", (project_id,))
+        con.execute("DELETE FROM agent_runs WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
-    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals,
+            "agent_runs_deleted": agent_runs}
 
 
 def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
@@ -474,8 +643,19 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
                )""",
             (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
+        runs = con.execute(
+            """SELECT COUNT(*) FROM agent_runs r
+               WHERE r.project_id=? AND (
+                   julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        ).fetchone()[0]
     return {"project_id": project_id, "cutoff": cutoff,
-            "forecasts_eligible": forecasts, "actuals_eligible": actuals}
+            "forecasts_eligible": forecasts, "actuals_eligible": actuals,
+            "agent_runs_eligible": runs}
 
 
 def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
@@ -498,6 +678,37 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                )""",
             (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
+        runs = con.execute(
+            """SELECT COUNT(*) FROM agent_runs r
+               WHERE r.project_id=? AND (
+                   julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        ).fetchone()[0]
+        con.execute(
+            """DELETE FROM task_claims WHERE run_id IN (
+                   SELECT run_id FROM agent_runs r
+                   WHERE r.project_id=? AND (
+                       julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                           SELECT id FROM forecasts
+                           WHERE project_id=? AND julianday(created_at)<julianday(?)
+                       )
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        )
+        con.execute(
+            """DELETE FROM agent_runs WHERE project_id=? AND (
+                   julianday(started_at)<julianday(?) OR forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        )
         con.execute(
             """DELETE FROM actuals
                WHERE project_id=? AND (
@@ -515,8 +726,9 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         )
         remaining = con.execute(
             """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
-                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
-            (project_id, project_id),
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM agent_runs WHERE project_id=?)""",
+            (project_id, project_id, project_id),
         ).fetchone()[0]
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
@@ -531,8 +743,15 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                    ORDER BY julianday(recorded_at) DESC LIMIT 1""",
                 (project_id,),
             ).fetchone()
+            run_time = con.execute(
+                """SELECT COALESCE(finished_at, started_at) FROM agent_runs
+                   WHERE project_id=?
+                   ORDER BY julianday(COALESCE(finished_at, started_at)) DESC LIMIT 1""",
+                (project_id,),
+            ).fetchone()
             timestamps = [
-                row[0] for row in (forecast_time, actual_time) if row is not None
+                row[0] for row in (forecast_time, actual_time, run_time)
+                if row is not None
             ]
             latest = max(
                 datetime.fromisoformat(value).astimezone(timezone.utc)
@@ -542,7 +761,8 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                 "UPDATE projects SET updated_at=? WHERE project_id=?",
                 (latest, project_id),
             )
-    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals,
+            "agent_runs_deleted": runs}
 
 
 def list_projects() -> list[dict[str, Any]]:
@@ -554,8 +774,237 @@ def list_projects() -> list[dict[str, Any]]:
                    (SELECT COUNT(*) FROM forecasts f
                     WHERE f.project_id=p.project_id) AS forecast_count,
                    (SELECT COUNT(*) FROM actuals a
-                    WHERE a.project_id=p.project_id) AS actual_count
+                    WHERE a.project_id=p.project_id) AS actual_count,
+                   (SELECT COUNT(*) FROM agent_runs r
+                    WHERE r.project_id=p.project_id) AS agent_run_count
             FROM projects p
             ORDER BY p.updated_at DESC, p.project_id
         """).fetchall()
+    return [dict(row) for row in rows]
+
+
+def _append_agent_event(
+    con: sqlite3.Connection, run_id: str, event_type: str, payload: dict[str, Any],
+    occurred_at: str,
+) -> int:
+    cur = con.execute(
+        """INSERT INTO agent_events(run_id,event_type,payload_json,occurred_at)
+           VALUES(?,?,?,?)""",
+        (run_id, event_type, json.dumps(payload, allow_nan=False), occurred_at),
+    )
+    return int(cur.lastrowid)
+
+
+def claim_agent_task(
+    project_id: str, forecast_id: int, task_name: str, agent_name: str,
+    lease_minutes: int,
+) -> dict[str, Any]:
+    """Atomically claim a forecast task with a renewable lease and create a run trace."""
+    initialize()
+    if isinstance(lease_minutes, bool) or not isinstance(lease_minutes, int):
+        raise ValueError("lease_minutes must be an integer")
+    if lease_minutes < 1 or lease_minutes > 1440:
+        raise ValueError("lease_minutes must be between 1 and 1440")
+    now = datetime.now(timezone.utc)
+    timestamp = now.isoformat()
+    lease_until = (now + timedelta(minutes=lease_minutes)).isoformat()
+    run_id = str(uuid.uuid4())
+    with _connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        forecast = con.execute(
+            "SELECT project_id, tasks_json FROM forecasts WHERE id=?", (forecast_id,)
+        ).fetchone()
+        if forecast is None or forecast["project_id"] != project_id:
+            raise ValueError("forecast_id must identify a forecast in this project")
+        tasks = json.loads(forecast["tasks_json"])
+        if task_name not in {task.get("name") for task in tasks}:
+            raise ValueError("task_name must exist in the selected forecast")
+        existing = con.execute(
+            """SELECT * FROM task_claims
+               WHERE project_id=? AND forecast_id=? AND task_name=?""",
+            (project_id, forecast_id, task_name),
+        ).fetchone()
+        if (existing is not None and existing["status"] == "active"
+                and datetime.fromisoformat(existing["lease_until"]) > now):
+            return {
+                "claimed": False,
+                "project_id": project_id,
+                "forecast_id": forecast_id,
+                "task_name": task_name,
+                "claimed_by": existing["agent_name"],
+                "run_id": existing["run_id"],
+                "lease_until": existing["lease_until"],
+            }
+        if existing is not None and existing["status"] == "active":
+            old_run = existing["run_id"]
+            con.execute(
+                "UPDATE task_claims SET status='expired' WHERE run_id=?", (old_run,)
+            )
+            con.execute(
+                """UPDATE agent_runs SET status='interrupted', finished_at=?
+                   WHERE run_id=? AND status='running'""",
+                (timestamp, old_run),
+            )
+            _append_agent_event(
+                con, old_run, "lease_expired", {"task_name": task_name}, timestamp
+            )
+        con.execute(
+            """INSERT INTO agent_runs(
+                   run_id, project_id, forecast_id, task_name, agent_name, status, started_at
+               ) VALUES(?,?,?,?,?,'running',?)""",
+            (run_id, project_id, forecast_id, task_name, agent_name, timestamp),
+        )
+        con.execute(
+            """INSERT INTO task_claims(
+                   project_id, forecast_id, task_name, run_id, agent_name,
+                   claimed_at, lease_until, status
+               ) VALUES(?,?,?,?,?,?,?,'active')
+               ON CONFLICT(project_id,forecast_id,task_name) DO UPDATE SET
+                   run_id=excluded.run_id, agent_name=excluded.agent_name,
+                   claimed_at=excluded.claimed_at, lease_until=excluded.lease_until,
+                   status='active'""",
+            (project_id, forecast_id, task_name, run_id, agent_name, timestamp, lease_until),
+        )
+        _append_agent_event(
+            con, run_id, "task_claimed",
+            {"task_name": task_name, "agent_name": agent_name, "lease_until": lease_until},
+            timestamp,
+        )
+        _touch_project(con, project_id, timestamp)
+    return {
+        "claimed": True, "project_id": project_id, "forecast_id": forecast_id,
+        "task_name": task_name, "agent_name": agent_name, "run_id": run_id,
+        "lease_until": lease_until,
+    }
+
+
+def renew_agent_task_claim(run_id: str, lease_minutes: int) -> dict[str, Any]:
+    """Renew an active task lease; expired claims cannot be revived."""
+    initialize()
+    if isinstance(lease_minutes, bool) or not isinstance(lease_minutes, int):
+        raise ValueError("lease_minutes must be an integer")
+    if lease_minutes < 1 or lease_minutes > 1440:
+        raise ValueError("lease_minutes must be between 1 and 1440")
+    now = datetime.now(timezone.utc)
+    timestamp = now.isoformat()
+    with _connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        claim = con.execute(
+            "SELECT * FROM task_claims WHERE run_id=?", (run_id,)
+        ).fetchone()
+        if claim is None or claim["status"] != "active":
+            return {"renewed": False, "reason": "claim-not-active"}
+        if datetime.fromisoformat(claim["lease_until"]) <= now:
+            con.execute(
+                "UPDATE task_claims SET status='expired' WHERE run_id=?", (run_id,)
+            )
+            con.execute(
+                """UPDATE agent_runs SET status='interrupted', finished_at=?
+                   WHERE run_id=? AND status='running'""",
+                (timestamp, run_id),
+            )
+            _append_agent_event(
+                con, run_id, "lease_expired", {"task_name": claim["task_name"]}, timestamp
+            )
+            return {"renewed": False, "reason": "lease-expired"}
+        lease_until = (now + timedelta(minutes=lease_minutes)).isoformat()
+        con.execute(
+            "UPDATE task_claims SET lease_until=? WHERE run_id=?",
+            (lease_until, run_id),
+        )
+        _append_agent_event(
+            con, run_id, "lease_renewed", {"lease_until": lease_until}, timestamp
+        )
+    return {"renewed": True, "run_id": run_id, "lease_until": lease_until}
+
+
+def record_agent_event(
+    run_id: str, event_type: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Append one bounded structured event to a running agent trace."""
+    initialize()
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    encoded = json.dumps(payload, allow_nan=False)
+    if len(encoded.encode("utf-8")) > 16384:
+        raise ValueError("event payload exceeds 16 KB")
+    timestamp = _now()
+    with _connect() as con:
+        run = con.execute(
+            "SELECT status, project_id FROM agent_runs WHERE run_id=?", (run_id,)
+        ).fetchone()
+        if run is None:
+            raise ValueError("Unknown agent run")
+        if run["status"] != "running":
+            raise ValueError("Events can only be appended to a running agent run")
+        event_id = _append_agent_event(con, run_id, event_type, payload, timestamp)
+        _touch_project(con, run["project_id"], timestamp)
+    return {"event_id": event_id, "run_id": run_id, "occurred_at": timestamp}
+
+
+def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, Any]:
+    """Finish a run and release its task claim."""
+    initialize()
+    if not isinstance(status, str) or status not in {"completed", "failed", "cancelled"}:
+        raise ValueError("status must be completed, failed, or cancelled")
+    if len(summary) > 2000:
+        raise ValueError("summary exceeds 2000 characters")
+    timestamp = _now()
+    with _connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        run = con.execute(
+            "SELECT status, task_name, project_id FROM agent_runs WHERE run_id=?", (run_id,)
+        ).fetchone()
+        if run is None:
+            raise ValueError("Unknown agent run")
+        if run["status"] != "running":
+            raise ValueError("Agent run is already finished")
+        con.execute(
+            """UPDATE agent_runs SET status=?, finished_at=?, summary=?
+               WHERE run_id=?""",
+            (status, timestamp, summary or None, run_id),
+        )
+        claim_status = "completed" if status == "completed" else "released"
+        con.execute(
+            "UPDATE task_claims SET status=? WHERE run_id=? AND status='active'",
+            (claim_status, run_id),
+        )
+        _append_agent_event(
+            con, run_id, "run_finished",
+            {"status": status, "summary": summary}, timestamp,
+        )
+        _touch_project(con, run["project_id"], timestamp)
+    return {"run_id": run_id, "status": status, "finished_at": timestamp}
+
+
+def get_agent_run_trace(run_id: str) -> dict[str, Any] | None:
+    initialize()
+    with _connect() as con:
+        run = con.execute("SELECT * FROM agent_runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            return None
+        events = con.execute(
+            """SELECT event_id, event_type, payload_json, occurred_at
+               FROM agent_events WHERE run_id=? ORDER BY event_id""",
+            (run_id,),
+        ).fetchall()
+    result = dict(run)
+    result["events"] = [
+        {**dict(event), "payload": json.loads(event["payload_json"])}
+        for event in events
+    ]
+    result.pop("project_id", None)
+    return result
+
+
+def list_agent_runs(project_id: str) -> list[dict[str, Any]]:
+    initialize()
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT run_id, forecast_id, task_name, agent_name, status,
+                      started_at, finished_at, summary
+               FROM agent_runs WHERE project_id=?
+               ORDER BY started_at DESC""",
+            (project_id,),
+        ).fetchall()
     return [dict(row) for row in rows]
