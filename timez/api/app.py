@@ -337,20 +337,107 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.post("/v1/auth/token", response_model=TokenOutput)
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
-        user = db.scalar(select(User).where(User.email == str(data.email).lower()))
-        valid = False
-        if user is not None:
+        email = str(data.email).lower()
+        client_ip = request.client.host if request.client else "unknown"
+        subject_hash = _hash_token(email)
+        ip_hash = _hash_token(client_ip)
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=15)
+        pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
+            LoginAttempt.subject_hash == subject_hash,
+            LoginAttempt.ip_hash == ip_hash,
+            LoginAttempt.created_at >= cutoff,
+        )) or 0
+        ip_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
+            LoginAttempt.ip_hash == ip_hash,
+            LoginAttempt.created_at >= cutoff,
+        )) or 0
+        if pair_attempts >= 5 or ip_attempts >= 30:
+            raise HTTPException(
+                status_code=429, detail="Too many login attempts; try again later",
+                headers={"Retry-After": "900"},
+            )
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None:
+            try:
+                password_hasher.verify(DUMMY_PASSWORD_HASH, data.password)
+            except (VerifyMismatchError, VerificationError, InvalidHashError):
+                pass
+            valid = False
+        else:
             try:
                 valid = password_hasher.verify(user.password_hash, data.password)
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         if not valid or user is None:
+            db.add(LoginAttempt(
+                id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
+            ))
+            db.commit()
             raise HTTPException(status_code=401, detail="Incorrect email or password")
-        secret = _secret(request)
-        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
-        token = jwt.encode({"sub": user.id, "iat": datetime.now(timezone.utc),
-                            "exp": expires, "iss": "timez-api"}, secret, algorithm="HS256")
-        return TokenOutput(access_token=token, expires_in=1800)
+        db.execute(delete(LoginAttempt).where(
+            LoginAttempt.subject_hash == subject_hash,
+            LoginAttempt.ip_hash == ip_hash,
+        ))
+        session = AuthSession(
+            id=str(uuid.uuid4()), user_id=user.id,
+            expires_at=now + timedelta(days=30),
+        )
+        db.add(session)
+        token_pair, refresh_record = _token_pair(user.id, session.id, _secret(request))
+        db.add(refresh_record)
+        db.commit()
+        return token_pair
+
+    @app.post("/v1/auth/refresh", response_model=TokenOutput)
+    def refresh(data: RefreshInput, request: Request,
+                db: Annotated[Session, Depends(_session)]):
+        record = db.scalar(select(RefreshToken).where(
+            RefreshToken.token_hash == _hash_token(data.refresh_token)
+        ))
+        if record is None:
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        session = db.get(AuthSession, record.session_id)
+        now = datetime.now(timezone.utc)
+        if record.used_at is not None or record.revoked_at is not None:
+            if session is not None and session.revoked_at is None:
+                _revoke_session(db, session, now)
+                db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token reuse detected")
+        if (
+            session is None or session.revoked_at is not None
+            or _as_utc(session.expires_at) <= now or _as_utc(record.expires_at) <= now
+        ):
+            if session is not None and session.revoked_at is None:
+                _revoke_session(db, session, now)
+                db.commit()
+            raise HTTPException(status_code=401, detail="Expired or revoked refresh token")
+        consumed = db.execute(update(RefreshToken).where(
+            RefreshToken.id == record.id,
+            RefreshToken.used_at.is_(None), RefreshToken.revoked_at.is_(None),
+        ).values(used_at=now))
+        if consumed.rowcount != 1:
+            _revoke_session(db, session, now)
+            db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token reuse detected")
+        user = db.get(User, session.user_id)
+        if user is None:
+            _revoke_session(db, session, now)
+            db.commit()
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        token_pair, next_refresh = _token_pair(user.id, session.id, _secret(request))
+        db.add(next_refresh)
+        db.commit()
+        return token_pair
+
+    @app.post("/v1/auth/logout", status_code=204)
+    def logout(request: Request, user: Annotated[User, Depends(_current_user)],
+               db: Annotated[Session, Depends(_session)]):
+        session = db.get(AuthSession, request.state.session_id)
+        if session is not None and session.revoked_at is None:
+            _revoke_session(db, session, datetime.now(timezone.utc))
+            db.commit()
+        return Response(status_code=204)
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
