@@ -363,6 +363,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         subject_hash = _hash_token(email)
         ip_hash = _hash_token(client_ip)
         now = datetime.now(timezone.utc)
+        db.execute(delete(LoginAttempt).where(
+            LoginAttempt.created_at < now - timedelta(hours=24)
+        ))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
