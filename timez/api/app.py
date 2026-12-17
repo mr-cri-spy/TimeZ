@@ -103,6 +103,11 @@ class MemberOutput(BaseModel):
     user_id: str
     email: EmailStr
     role: str
+    created_at: datetime
+
+
+class RoleUpdateInput(BaseModel):
+    role: str = Field(pattern="^(admin|member)$")
 
 
 class UserOutput(BaseModel):
@@ -263,6 +268,14 @@ def _membership(db: Session, workspace_id: str, user_id: str) -> Membership:
     membership = db.get(Membership, (workspace_id, user_id))
     if membership is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    return membership
+
+
+def _require_roles(db: Session, workspace_id: str, user_id: str,
+                   allowed_roles: set[str]) -> Membership:
+    membership = _membership(db, workspace_id, user_id)
+    if membership.role not in allowed_roles:
+        raise HTTPException(status_code=403, detail="Insufficient workspace role")
     return membership
 
 
@@ -474,7 +487,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def create_project(workspace_id: str, data: ProjectInput,
                        user: Annotated[User, Depends(_current_user)],
                        db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         name = data.name.strip()
         if not name:
             raise HTTPException(status_code=422, detail="Project name must not be empty")
@@ -515,8 +528,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                           user: Annotated[User, Depends(_current_user)],
                           db: Annotated[Session, Depends(_session)]):
         membership = _membership(db, workspace_id, user.id)
-        if membership.role != "owner":
-            raise HTTPException(status_code=403, detail="Workspace owner role required")
+        if membership.role not in {"owner", "admin"}:
+            raise HTTPException(status_code=403, detail="Workspace admin role required")
         rows = db.scalars(
             select(AuditEvent).where(AuditEvent.workspace_id == workspace_id)
             .order_by(AuditEvent.created_at.desc()).limit(100)
@@ -532,7 +545,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def create_forecast(workspace_id: str, project_id: str, data: ForecastInput,
                         user: Annotated[User, Depends(_current_user)],
                         db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         project = db.scalar(select(Project).where(
             Project.id == project_id, Project.workspace_id == workspace_id
         ))
@@ -569,7 +582,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                       data: ActualInput,
                       user: Annotated[User, Depends(_current_user)],
                       db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         forecast = db.scalar(select(Forecast).where(
             Forecast.id == forecast_id, Forecast.project_id == project_id,
             Forecast.workspace_id == workspace_id,
