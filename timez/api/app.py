@@ -32,6 +32,7 @@ from timez.api.models import (
 
 bearer = HTTPBearer(auto_error=False)
 password_hasher = PasswordHasher()
+DUMMY_PASSWORD_HASH = password_hasher.hash(secrets.token_urlsafe(24))
 
 
 class RegisterInput(BaseModel):
@@ -171,6 +172,51 @@ def _secret(request: Request) -> str:
     return secret
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _hash_token(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _issue_access_token(user_id: str, session_id: str, secret: str) -> tuple[str, int]:
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(minutes=15)
+    token = jwt.encode({
+        "sub": user_id, "sid": session_id, "iat": now,
+        "exp": expires, "iss": "timez-api",
+    }, secret, algorithm="HS256")
+    return token, 900
+
+
+def _new_refresh_token(session_id: str) -> tuple[str, RefreshToken, int]:
+    raw = secrets.token_urlsafe(48)
+    expires = datetime.now(timezone.utc) + timedelta(days=30)
+    record = RefreshToken(
+        id=str(uuid.uuid4()), session_id=session_id, token_hash=_hash_token(raw),
+        expires_at=expires,
+    )
+    return raw, record, 30 * 24 * 60 * 60
+
+
+def _token_pair(user_id: str, session_id: str, secret: str) -> tuple[TokenOutput, RefreshToken]:
+    access_token, access_ttl = _issue_access_token(user_id, session_id, secret)
+    refresh_token, refresh_record, refresh_ttl = _new_refresh_token(session_id)
+    return TokenOutput(
+        access_token=access_token, refresh_token=refresh_token,
+        expires_in=access_ttl, refresh_expires_in=refresh_ttl,
+    ), refresh_record
+
+
+def _revoke_session(db: Session, session: AuthSession, now: datetime) -> None:
+    session.revoked_at = now
+    db.execute(
+        update(RefreshToken).where(RefreshToken.session_id == session.id)
+        .values(revoked_at=now)
+    )
+
+
 def _current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
@@ -183,18 +229,26 @@ def _current_user(
     try:
         payload = jwt.decode(
             credentials.credentials, _secret(request), algorithms=["HS256"],
-            issuer="timez-api", options={"require": ["exp", "iat", "sub", "iss"]},
+            issuer="timez-api", options={"require": ["exp", "iat", "sub", "sid", "iss"]},
         )
         user_id = payload.get("sub")
-        if not isinstance(user_id, str):
-            raise ValueError("missing subject")
+        session_id = payload.get("sid")
+        if not isinstance(user_id, str) or not isinstance(session_id, str):
+            raise ValueError("missing subject or session")
     except (jwt.InvalidTokenError, ValueError, RuntimeError):
         raise HTTPException(status_code=401, detail="Invalid or expired access token") from None
+    session = db.get(AuthSession, session_id)
+    now = datetime.now(timezone.utc)
+    if (
+        session is None or session.user_id != user_id or session.revoked_at is not None
+        or _as_utc(session.expires_at) <= now
+    ):
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
+    request.state.session_id = session_id
     return user
-
 
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
