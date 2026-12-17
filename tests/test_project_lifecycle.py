@@ -63,7 +63,8 @@ def test_export_import_is_atomic_and_protects_existing_records(tmp_path, monkeyp
     with pytest.raises(ValueError, match="already has records"):
         store.import_project_history("demo", exported)
     counts = store.import_project_history("restored", exported)
-    assert counts == {"forecasts_imported": 1, "actuals_imported": 1}
+    assert counts == {"forecasts_imported": 1, "actuals_imported": 1,
+                      "agent_runs_imported": 0, "agent_events_imported": 0}
     assert store.latest_forecast("restored")["tasks"] == exported["forecasts"][0]["tasks"]
     assert store.actuals_for_project("restored")[0]["actual_hours"] == 2.5
 
