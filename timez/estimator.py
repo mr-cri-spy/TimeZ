@@ -1,6 +1,6 @@
 """Transparent PERT-style estimation; standard-library only."""
 from dataclasses import asdict, dataclass
-from math import sqrt
+from math import isfinite, sqrt
 from typing import Iterable
 
 @dataclass(frozen=True)
@@ -17,11 +17,11 @@ class Task:
         values = (self.optimistic_hours, self.likely_hours, self.pessimistic_hours)
         if not self.name.strip():
             raise ValueError("Task name must not be empty")
-        if any(v < 0 for v in values):
+        if any(not isfinite(v) or v < 0 for v in values):
             raise ValueError("Durations must be non-negative")
         if not self.optimistic_hours <= self.likely_hours <= self.pessimistic_hours:
             raise ValueError("Require optimistic <= likely <= pessimistic")
-        if not 0 <= self.risk <= 1 or not 0 <= self.uncertainty <= 1:
+        if not isfinite(self.risk) or not isfinite(self.uncertainty) or not 0 <= self.risk <= 1 or not 0 <= self.uncertainty <= 1:
             raise ValueError("risk and uncertainty must be between 0 and 1")
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ def estimate(tasks: Iterable[Task], contingency_rate: float = 0.15) -> Estimate:
             raise ValueError(f"Unknown dependencies for {task.name}: {sorted(missing)}")
         if task.name in task.dependencies:
             raise ValueError(f"Task {task.name} cannot depend on itself")
-    optimistic = sum(t.optimistic_hours for t in items)
+    visiting = set()\n    visited = set()\n    graph = {t.name: t.dependencies for t in items}\n    def visit(name):\n        if name in visiting:\n            raise ValueError("Dependency cycle detected")\n        if name in visited:\n            return\n        visiting.add(name)\n        for dependency in graph[name]:\n            visit(dependency)\n        visiting.remove(name)\n        visited.add(name)\n    for name in names:\n        visit(name)\n    optimistic = sum(t.optimistic_hours for t in items)
     expected = sum((t.optimistic_hours + 4*t.likely_hours + t.pessimistic_hours)/6 for t in items)
     pessimistic = sum(t.pessimistic_hours for t in items)
     variance = sum(((t.pessimistic_hours-t.optimistic_hours)/6)**2 for t in items)
