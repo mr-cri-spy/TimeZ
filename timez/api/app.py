@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from dataclasses import asdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -11,7 +12,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -242,7 +243,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             result = estimate(tasks)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
-        task_data = [task.model_dump() for task in tasks]
+        task_data = [asdict(task) for task in tasks]
         forecast = Forecast(id=str(uuid.uuid4()), workspace_id=workspace_id,
                             project_id=project_id, tasks=task_data,
                             estimate=result.to_dict(), created_by=user.id)
