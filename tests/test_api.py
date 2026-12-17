@@ -310,3 +310,36 @@ def test_forecast_api_rejects_invalid_task_shapes(tmp_path):
             "likely_hours": 2, "pessimistic_hours": 3, "risk": 2}]}, headers=headers)
         assert extra.status_code == 422
         assert invalid_risk.status_code == 422
+
+
+def test_calibration_supports_forecast_tasks_with_dependencies(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Dependencies"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Dependency project"}, headers=headers,
+        ).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [
+                {"name": "setup", "optimistic_hours": 1, "likely_hours": 2,
+                 "pessimistic_hours": 3},
+                {"name": "api", "optimistic_hours": 2, "likely_hours": 4,
+                 "pessimistic_hours": 8, "dependencies": ["setup"]},
+            ]}, headers=headers,
+        )
+        assert forecast.status_code == 201
+        response = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}"
+            f"/forecasts/{forecast.json()['id']}/actuals",
+            json={"task_name": "api", "actual_hours": 4.5}, headers=headers,
+        )
+        assert response.status_code == 201
+        calibration = client.get(
+            f"/v1/workspaces/{workspace['id']}/calibration", headers=headers
+        )
+        assert calibration.status_code == 200
+        assert calibration.json()["sample_count"] == 1
