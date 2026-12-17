@@ -1,0 +1,70 @@
+{
+  "dataset": "timez-synthetic-calibration-v1",
+  "description": "Synthetic deterministic fixture for testing metric calculations only; not real-world performance evidence.",
+  "samples": [
+    {
+      "forecast_hours": 1,
+      "actual_hours": 1.1,
+      "interval_low_hours": 0.5,
+      "interval_high_hours": 1.5,
+      "evidence_ref_count": 1,
+      "notes_count": 1
+    },
+    {
+      "forecast_hours": 2,
+      "actual_hours": 1.8,
+      "interval_low_hours": 1.5,
+      "interval_high_hours": 2.5,
+      "evidence_ref_count": 1,
+      "notes_count": 0
+    },
+    {
+      "forecast_hours": 3,
+      "actual_hours": 3.3,
+      "interval_low_hours": 2.5,
+      "interval_high_hours": 3.5,
+      "evidence_ref_count": 0,
+      "notes_count": 1
+    },
+    {
+      "forecast_hours": 4,
+      "actual_hours": 3.7,
+      "interval_low_hours": 3.5,
+      "interval_high_hours": 4.5,
+      "evidence_ref_count": 1,
+      "notes_count": 1
+    },
+    {
+      "forecast_hours": 5,
+      "actual_hours": 5.5,
+      "interval_low_hours": 4.5,
+      "interval_high_hours": 5.5,
+      "evidence_ref_count": 1,
+      "notes_count": 0
+    },
+    {
+      "forecast_hours": 6,
+      "actual_hours": 5.4,
+      "interval_low_hours": 5.5,
+      "interval_high_hours": 6.5,
+      "evidence_ref_count": 0,
+      "notes_count": 0
+    },
+    {
+      "forecast_hours": 7,
+      "actual_hours": 7.8,
+      "interval_low_hours": 6.5,
+      "interval_high_hours": 7.5,
+      "evidence_ref_count": 1,
+      "notes_count": 1
+    },
+    {
+      "forecast_hours": 8,
+      "actual_hours": 8.4,
+      "interval_low_hours": 7.5,
+      "interval_high_hours": 8.5,
+      "evidence_ref_count": 1,
+      "notes_count": 1
+    }
+  ]
+}
