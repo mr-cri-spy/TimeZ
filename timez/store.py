@@ -360,25 +360,26 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
         else:
-            latest_forecast = con.execute(
-                "SELECT MAX(julianday(created_at)) FROM forecasts WHERE project_id=?",
+            forecast_time = con.execute(
+                """SELECT created_at FROM forecasts WHERE project_id=?
+                   ORDER BY julianday(created_at) DESC LIMIT 1""",
                 (project_id,),
-            ).fetchone()[0]
-            latest_actual = con.execute(
-                "SELECT MAX(julianday(recorded_at)) FROM actuals WHERE project_id=?",
+            ).fetchone()
+            actual_time = con.execute(
+                """SELECT recorded_at FROM actuals WHERE project_id=?
+                   ORDER BY julianday(recorded_at) DESC LIMIT 1""",
                 (project_id,),
-            ).fetchone()[0]
-            latest = max(value for value in (latest_forecast, latest_actual)
-                         if value is not None)
+            ).fetchone()
+            timestamps = [
+                row[0] for row in (forecast_time, actual_time) if row is not None
+            ]
+            latest = max(
+                datetime.fromisoformat(value).astimezone(timezone.utc)
+                for value in timestamps
+            ).isoformat()
             con.execute(
-                """UPDATE projects SET updated_at=(
-                       SELECT CASE WHEN MAX(julianday(created_at)) >=
-                                             COALESCE(MAX(julianday(recorded_at)), -1)
-                                   THEN MAX(created_at) ELSE MAX(recorded_at) END
-                       FROM forecasts LEFT JOIN actuals USING(project_id)
-                       WHERE forecasts.project_id=?
-                   ) WHERE project_id=?""",
-                (project_id, project_id),
+                "UPDATE projects SET updated_at=? WHERE project_id=?",
+                (latest, project_id),
             )
     return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
 
