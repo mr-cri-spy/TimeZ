@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
@@ -113,3 +114,9 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
                 "workspace_projects", "workspace_forecasts"}.issubset(names)
     finally:
         engine.dispose()
+
+
+def test_production_requires_postgres_and_strong_jwt_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    with pytest.raises(RuntimeError, match="PostgreSQL"):
+        create_app(f"sqlite:///{tmp_path / 'unsafe.db'}", jwt_secret=SECRET)
