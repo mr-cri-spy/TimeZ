@@ -66,7 +66,9 @@ def upgrade() -> None:
     )
     op.create_index("ix_workspace_invites_workspace_id", "workspace_invites", ["workspace_id"])
     op.create_index("ix_workspace_invites_email", "workspace_invites", ["email"])
-    op.create_index("ix_workspace_invites_token_hash", "workspace_invites", ["token_hash"], unique=True)
+    op.create_index(
+        "ix_workspace_invites_token_hash", "workspace_invites", ["token_hash"], unique=True
+    )
 
 
 def downgrade() -> None:
