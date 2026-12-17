@@ -161,8 +161,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     secret = jwt_secret if jwt_secret is not None else os.getenv("TIMEZ_JWT_SECRET")
     production = os.getenv("TIMEZ_ENV") == "production"
-    if production and url.startswith("sqlite:"):
-        raise RuntimeError("Production deployments require PostgreSQL via TIMEZ_API_DATABASE_URL")
+    if production and not url.startswith("postgresql+psycopg://"):
+        raise RuntimeError("Production deployments require PostgreSQL via postgresql+psycopg://")
+    if production and create_schema is True:
+        raise RuntimeError("Production schema changes must be applied with Alembic")
     if production and (not secret or len(secret) < 32):
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
     auto_schema = create_schema if create_schema is not None else not production
