@@ -122,7 +122,7 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
     try:
         names = inspect(engine).get_table_names()
         assert {"users", "workspaces", "workspace_memberships",
-                "workspace_projects", "workspace_forecasts"}.issubset(names)
+                "workspace_projects", "workspace_forecasts", "workspace_audit_events"}.issubset(names)
     finally:
         engine.dispose()
 
@@ -131,3 +131,40 @@ def test_production_requires_postgres_and_strong_jwt_secret(tmp_path, monkeypatc
     monkeypatch.setenv("TIMEZ_ENV", "production")
     with pytest.raises(RuntimeError, match="PostgreSQL"):
         create_app(f"sqlite:///{tmp_path / 'unsafe.db'}", jwt_secret=SECRET)
+
+
+def test_workspace_audit_records_resource_creation(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Audited"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Audit project"}, headers=headers,
+        ).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert forecast.status_code == 201
+        events = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=headers
+        )
+        assert events.status_code == 200
+        actions = {event["action"] for event in events.json()}
+        assert actions == {"workspace.created", "project.created", "forecast.created"}
+
+
+def test_audit_events_are_not_visible_to_non_members(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "owner@example.com")
+        outsider = _register_and_login(client, "outsider@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Private audit"}, headers=owner
+        ).json()
+        response = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=outsider
+        )
+        assert response.status_code == 404
