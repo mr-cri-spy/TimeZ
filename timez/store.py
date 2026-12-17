@@ -512,8 +512,11 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             if status not in {"running", "completed", "failed", "cancelled", "interrupted"}:
                 raise ValueError("Invalid agent run status in export")
             source_forecast_id = item.get("forecast_id")
-            if source_forecast_id is not None and source_forecast_id not in forecast_id_map:
-                raise ValueError("Agent run references a forecast missing from this export")
+            if source_forecast_id is not None and (
+                    isinstance(source_forecast_id, bool)
+                    or not isinstance(source_forecast_id, int)
+                    or source_forecast_id not in forecast_id_map):
+                raise ValueError("Agent run references an invalid or missing forecast")
             task_name = item.get("task_name")
             agent_name = item.get("agent_name")
             summary = item.get("summary")
@@ -521,6 +524,13 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                     or not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
                     or (summary is not None and (not isinstance(summary, str) or len(summary) > 2000))):
                 raise ValueError("Invalid agent run metadata in export")
+            if source_forecast_id is not None:
+                restored_forecast = con.execute(
+                    "SELECT tasks_json FROM forecasts WHERE id=?",
+                    (forecast_id_map[source_forecast_id],),
+                ).fetchone()
+                if task_name not in {task.get("name") for task in json.loads(restored_forecast[0])}:
+                    raise ValueError("Agent run task_name is not present in its forecast")
             new_run_id = str(uuid.uuid4())
             run_id_map[source_run_id] = new_run_id
             finished_at = item.get("finished_at")
@@ -545,7 +555,13 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 raise ValueError("Agent event references a run missing from this export")
             event_type = item.get("event_type")
             event_payload = item.get("payload")
-            if not isinstance(event_type, str) or not isinstance(event_payload, dict):
+            allowed_events = {
+                "progress", "tool_call", "tool_result", "decision", "checkpoint",
+                "approval_requested", "approval_resolved", "error", "note",
+                "task_claimed", "lease_expired", "lease_renewed", "run_finished",
+            }
+            if (not isinstance(event_type, str) or event_type not in allowed_events
+                    or not isinstance(event_payload, dict)):
                 raise ValueError("Invalid agent event in export")
             encoded = json.dumps(event_payload, allow_nan=False)
             if len(encoded.encode("utf-8")) > 16384:
