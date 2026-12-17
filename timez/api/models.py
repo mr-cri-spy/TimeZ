@@ -154,6 +154,7 @@ class LoginAttempt(Base):
     __tablename__ = "login_attempts"
     __table_args__ = (
         Index("ix_login_attempts_subject_ip_created", "subject_hash", "ip_hash", "created_at"),
+        Index("ix_login_attempts_ip_created", "ip_hash", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
