@@ -12,7 +12,7 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -127,6 +127,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if is_sqlite_memory:
             engine_options["poolclass"] = StaticPool
     engine = create_engine(url, **engine_options)
+    if url.startswith("sqlite:"):
+        @event.listens_for(engine, "connect")
+        def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     secret = jwt_secret if jwt_secret is not None else os.getenv("TIMEZ_JWT_SECRET")
     auto_schema = create_schema if create_schema is not None else os.getenv("TIMEZ_ENV", "development") != "production"
@@ -135,8 +141,6 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     async def lifespan(app: FastAPI):
         if auto_schema:
             Base.metadata.create_all(engine)
-        elif not engine.dialect.has_table(engine.connect(), "users"):
-            raise RuntimeError("Database schema missing; run Alembic migrations before startup")
         yield
         engine.dispose()
 
@@ -234,14 +238,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         try:
-            tasks = [Task.model_validate(item) for item in data.tasks]
+            tasks = [Task(**item) for item in data.tasks]
             result = estimate(tasks)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         task_data = [task.model_dump() for task in tasks]
         forecast = Forecast(id=str(uuid.uuid4()), workspace_id=workspace_id,
                             project_id=project_id, tasks=task_data,
-                            estimate=result.model_dump(), created_by=user.id)
+                            estimate=result.to_dict(), created_by=user.id)
         db.add(forecast)
         db.commit()
         return ForecastOutput(id=forecast.id, project_id=project_id,
