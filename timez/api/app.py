@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -11,11 +13,11 @@ from typing import Annotated
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import create_engine, event, select
+from sqlalchemy import create_engine, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -23,7 +25,8 @@ from sqlalchemy.pool import StaticPool
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
-    Actual, AuditEvent, Base, Forecast, Membership, Project, User, Workspace,
+    Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
+    Project, RefreshToken, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -68,8 +71,37 @@ class ForecastInput(BaseModel):
 
 class TokenOutput(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
     expires_in: int
+    refresh_expires_in: int
+
+
+class RefreshInput(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=256)
+
+
+class InviteInput(BaseModel):
+    email: EmailStr
+    role: str = Field(default="member", pattern="^(admin|member)$")
+
+
+class InviteAcceptInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
+class InviteOutput(BaseModel):
+    id: str
+    email: EmailStr
+    role: str
+    expires_at: datetime
+    token: str | None = None
+
+
+class MemberOutput(BaseModel):
+    user_id: str
+    email: EmailStr
+    role: str
 
 
 class UserOutput(BaseModel):
