@@ -50,3 +50,19 @@ def test_project_lifecycle_tools(tmp_path, monkeypatch):
 def test_retention_rejects_invalid_days():
     with pytest.raises(ValueError, match="between 1 and 36500"):
         mcp_server.manage_project_retention("demo", 0)
+
+
+def test_schedule_project_persists_dependency_forecast(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "schedule"))
+    tasks = [
+        {"name": "deploy", "optimistic_hours": 1, "likely_hours": 1,
+         "pessimistic_hours": 1, "dependencies": ["api"]},
+        {"name": "api", "optimistic_hours": 2, "likely_hours": 2,
+         "pessimistic_hours": 2},
+    ]
+    result = mcp_server.schedule_project("release", json.dumps(tasks))
+    assert result["schedule"]["critical_path"] == ["api", "deploy"]
+    assert result["schedule"]["expected_critical_path_hours"] == 3
+    saved = mcp_server.compare_forecast_actual("release")
+    assert saved["found"] is True
+    assert saved["forecast_task_count"] == 2
