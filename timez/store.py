@@ -578,12 +578,16 @@ def delete_project_history(project_id: str) -> dict[str, int]:
         actuals = con.execute(
             "SELECT COUNT(*) FROM actuals WHERE project_id=?", (project_id,)
         ).fetchone()[0]
+        agent_runs = con.execute(
+            "SELECT COUNT(*) FROM agent_runs WHERE project_id=?", (project_id,)
+        ).fetchone()[0]
         con.execute("DELETE FROM task_claims WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM agent_runs WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
-    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals,
+            "agent_runs_deleted": agent_runs}
 
 
 def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
