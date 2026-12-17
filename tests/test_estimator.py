@@ -29,3 +29,14 @@ def test_empty_and_invalid_contingency():
         estimate([])
     with pytest.raises(ValueError):
         estimate([Task("a", 1, 2, 3)], 2)
+\n
+def test_rejects_dependency_cycles():
+    with pytest.raises(ValueError, match="cycle"):
+        estimate([
+            Task("a", 1, 2, 3, dependencies=("b",)),
+            Task("b", 1, 2, 3, dependencies=("a",)),
+        ])
+
+def test_rejects_non_finite_numbers():
+    with pytest.raises(ValueError):
+        estimate([Task("nan", float("nan"), 2, 3)])
