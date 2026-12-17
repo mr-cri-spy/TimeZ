@@ -374,8 +374,11 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             forecast_id_map[source_id] = int(cur.lastrowid)
         for item in actuals:
             source_forecast_id = item.get("forecast_id") if export_version >= 2 else None
-            if source_forecast_id is not None and source_forecast_id not in forecast_id_map:
-                raise ValueError("Actual references a forecast missing from this export")
+            if source_forecast_id is not None and (
+                    isinstance(source_forecast_id, bool)
+                    or not isinstance(source_forecast_id, int)
+                    or source_forecast_id not in forecast_id_map):
+                raise ValueError("Actual references an invalid or missing forecast")
             con.execute(
                 """INSERT INTO actuals(
                        project_id, task_name, actual_hours, evidence_ref, notes,
