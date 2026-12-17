@@ -90,7 +90,7 @@ def schedule(tasks: Iterable[Task]) -> dict[str, Any]:
             "latest_start_hours": round(latest_start[name], 2),
             "latest_finish_hours": round(latest_finish[name], 2),
             "slack_hours": round(slack, 2),
-            "critical": name in critical_path,
+            "critical": slack <= 1e-9,
             "dependencies": list(by_name[name].dependencies),
         })
 
