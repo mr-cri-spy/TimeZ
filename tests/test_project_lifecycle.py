@@ -46,7 +46,7 @@ def test_schema_migration_preserves_v1_records(tmp_path, monkeypatch):
     store.initialize()
     assert store.latest_forecast("legacy")["estimate"] == {}
     with store._connect() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
         assert migrated.execute(
             "SELECT project_id FROM projects WHERE project_id='legacy'"
         ).fetchone()[0] == "legacy"
@@ -84,7 +84,7 @@ def test_import_replace_and_invalid_payload(tmp_path, monkeypatch):
 def test_delete_project_history_removes_all_records(tmp_path, monkeypatch):
     _seed(tmp_path, monkeypatch)
     result = store.delete_project_history("demo")
-    assert result == {"forecasts_deleted": 1, "actuals_deleted": 1}
+    assert result == {"forecasts_deleted": 1, "actuals_deleted": 1, "agent_runs_deleted": 0}
     assert store.project_history("demo")["forecasts"] == []
     assert store.project_history("demo")["actuals"] == []
 
@@ -100,7 +100,7 @@ def test_retention_preview_then_cleanup(tmp_path, monkeypatch):
     assert preview["actuals_eligible"] == 1
     assert len(store.project_history("demo")["forecasts"]) == 1
     deleted = store.retention_cleanup("demo", 30)
-    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1}
+    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1, "agent_runs_deleted": 0}
     assert store.project_history("demo")["forecasts"] == []
 
 
@@ -111,4 +111,5 @@ def test_list_projects_returns_counts_without_notes(tmp_path, monkeypatch):
     assert projects[0]["project_id"] == "demo"
     assert projects[0]["forecast_count"] == 1
     assert projects[0]["actual_count"] == 1
+    assert projects[0]["agent_run_count"] == 0
     assert "notes" not in projects[0]
