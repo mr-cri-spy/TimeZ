@@ -630,7 +630,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                {"role": invite.role})
         db.commit()
         return MemberOutput(
-            workspace_id=invite.workspace_id, user_id=user.id, email=user.email, role=membership.role,
+            workspace_id=invite.workspace_id, user_id=user.id,
+            email=user.email, role=membership.role,
             created_at=membership.created_at,
         )
 
@@ -653,7 +654,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.commit()
         person = db.get(User, member_user_id)
         return MemberOutput(
-            workspace_id=workspace_id, user_id=member_user_id, email=person.email, role=membership.role,
+            workspace_id=workspace_id, user_id=member_user_id,
+            email=person.email, role=membership.role,
             created_at=membership.created_at,
         )
 
