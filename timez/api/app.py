@@ -576,7 +576,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if _as_utc(invite.expires_at) <= now:
             raise HTTPException(status_code=410, detail="Invite has expired")
         if invite.email != user.email:
-            raise HTTPException(status_code=403, detail="Invite email does not match signed-in user")
+            raise HTTPException(
+                status_code=403, detail="Invite email does not match signed-in user"
+            )
         if db.get(Membership, (invite.workspace_id, user.id)) is not None:
             raise HTTPException(status_code=409, detail="User is already a workspace member")
         membership = Membership(
