@@ -117,7 +117,7 @@ def compare_forecast_actual(project_id: str) -> dict[str, Any]:
             "task_name": task["name"], "forecast_hours": round(expected, 2),
             "actual_hours": round(actual["actual_hours"], 2) if actual else None,
             "variance_hours": round(actual["actual_hours"] - expected, 2) if actual else None,
-            "evidence_records": actual["evidenced_records"] if actual else 0,
+            "evidence_records": actual["evidence_ref_count"] if actual else 0,
             "status": "actual-recorded" if actual else "awaiting-actual",
         })
     return {"project_id": project_id, "found": True, "forecast_id": forecast["id"],
