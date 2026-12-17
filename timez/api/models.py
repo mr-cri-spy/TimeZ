@@ -69,7 +69,9 @@ class Forecast(Base):
     ),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
     project_id: Mapped[str] = mapped_column(String(36), index=True)
     tasks: Mapped[list] = mapped_column(JSON)
     estimate: Mapped[dict] = mapped_column(JSON)
