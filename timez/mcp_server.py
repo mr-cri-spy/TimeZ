@@ -107,7 +107,7 @@ def compare_forecast_actual(project_id: str) -> dict[str, Any]:
             "evidence_records": actual["evidenced_records"] if actual else 0,
             "status": "actual-recorded" if actual else "awaiting-actual",
         })
-    return {"project_id": project_id, "forecast_id": forecast["id"],
+    return {"project_id": project_id, "found": True, "forecast_id": forecast["id"],
             "tasks": rows, "actual_task_count": sum(r["actual_hours"] is not None for r in rows),
             "forecast_task_count": len(rows),
             "interpretation": "Positive variance means actual effort exceeded forecast. "
