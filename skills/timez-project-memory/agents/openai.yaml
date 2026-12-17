@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Project Memory"
+  short_description: "Safely manage project history and evidence"
+  default_prompt: "Review this project's TimeZ history and recommend safe backup, restore, or retention actions."
