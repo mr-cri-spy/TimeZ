@@ -102,6 +102,7 @@ class InviteOutput(BaseModel):
 
 
 class MemberOutput(BaseModel):
+    workspace_id: str
     user_id: str
     email: EmailStr
     role: str
@@ -580,7 +581,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             .where(Membership.workspace_id == workspace_id).order_by(User.email)
         ).all()
         return [MemberOutput(
-            user_id=member.user_id, email=person.email, role=member.role,
+            workspace_id=workspace_id, user_id=member.user_id, email=person.email, role=member.role,
             created_at=member.created_at,
         ) for member, person in rows]
 
@@ -629,7 +630,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                {"role": invite.role})
         db.commit()
         return MemberOutput(
-            user_id=user.id, email=user.email, role=membership.role,
+            workspace_id=invite.workspace_id, user_id=user.id, email=user.email, role=membership.role,
             created_at=membership.created_at,
         )
 
@@ -652,7 +653,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.commit()
         person = db.get(User, member_user_id)
         return MemberOutput(
-            user_id=member_user_id, email=person.email, role=membership.role,
+            workspace_id=workspace_id, user_id=member_user_id, email=person.email, role=membership.role,
             created_at=membership.created_at,
         )
 
