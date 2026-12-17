@@ -75,11 +75,9 @@ function showAuth() {
   $("auth-screen").classList.remove("hidden");
 }
 
-function signOut(showMessage = true, revoke = true) {
+async function signOut(showMessage = true, revoke = true) {
   if (revoke && state.token) {
-    fetch("/v1/auth/logout", {
-      method: "POST", headers: { Authorization: `Bearer ${state.token}` },
-    }).catch(() => {});
+    try { await api("/v1/auth/logout", { method: "POST" }, true); } catch {}
   }
   state.token = null;
   state.refreshToken = null;
