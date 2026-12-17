@@ -2,7 +2,7 @@
 
 - [x] v0.1 — estimation foundation, portable skills, CI.
 - [x] v0.2 — Agent Plugins 1.0.0 package, local MCP server, forecast/actual records, comparison and descriptive calibration.
-- [ ] v0.3 — versioned project history, schema migrations, export/import, retention and deletion controls.
+- [x] v0.3 — versioned SQLite schema migrations, project history export/import, safe retention preview/cleanup, and explicit project deletion.
 - [ ] v0.4 — dependency-aware scheduling and forecast ranges with calibrated uncertainty.
 - [ ] v0.5 — benchmark datasets, calibration curves, regression tests, evidence quality scoring.
 - [ ] v0.6 — agent-run tracing and multi-agent coordination adapters.
