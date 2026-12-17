@@ -718,8 +718,9 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         )
         remaining = con.execute(
             """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
-                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
-            (project_id, project_id),
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM agent_runs WHERE project_id=?)""",
+            (project_id, project_id, project_id),
         ).fetchone()[0]
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
@@ -928,7 +929,7 @@ def record_agent_event(
 def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, Any]:
     """Finish a run and release its task claim."""
     initialize()
-    if status not in {"completed", "failed", "cancelled"}:
+    if not isinstance(status, str) or status not in {"completed", "failed", "cancelled"}:
         raise ValueError("status must be completed, failed, or cancelled")
     if len(summary) > 2000:
         raise ValueError("summary exceeds 2000 characters")
