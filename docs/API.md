@@ -14,7 +14,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
 - Forecast-linked actual effort capture and workspace calibration metrics. Calibration uses the latest actual record per forecast/task so corrections do not double-count samples.
-- A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, and the owner audit trail.
+- A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, team invitations, member roles, and the owner/admin audit trail.
 - Alembic-managed schema migration and a production Dockerfile.
 
 ## Local development
