@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy import create_engine, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -62,10 +62,9 @@ class ForecastTaskInput(BaseModel):
     pessimistic_hours: float = Field(ge=0, allow_inf_nan=False)
     risk: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     uncertainty: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
-    dependencies: list[str] = Field(default_factory=list, max_items=100)
+    dependencies: list[str] = Field(default_factory=list, max_length=100)
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class ForecastInput(BaseModel):
@@ -771,7 +770,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         try:
-            task_data = [item.dict() for item in data.tasks]
+            task_data = [item.model_dump() for item in data.tasks]
             for item in task_data:
                 item["name"] = item["name"].strip()
                 if not item["name"]:
