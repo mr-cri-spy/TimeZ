@@ -1,12 +1,15 @@
-# Hosted API and dashboard preview (v0.8)
+# Hosted API and dashboard (v0.9 security preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
 ## Capabilities
 
 - Email/password registration with Argon2id password hashing.
-- Short-lived signed bearer tokens (30 minutes; HS256).
-- Workspace membership checks on every workspace-scoped request.
+- Short-lived signed access tokens (15 minutes; HS256), database-backed sessions, 30-day refresh tokens with rotation, and reuse-triggered session revocation.
+- Login throttling: five failed attempts per email/IP pair and thirty per IP in a rolling 15-minute window.
+- Workspace membership checks and owner/admin/member authorization on workspace-scoped actions.
+- Seven-day workspace invites, role changes, member removal, and hashed invite-token storage. Invite tokens are returned once for the owner/admin to deliver through their own channel; email delivery is not configured.
+- Security headers, a 1 MiB Content-Length request limit, and production trusted-host validation.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Append-only workspace audit events for workspace, project, forecast, and actual creation; the audit feed is owner-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
@@ -16,7 +19,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 
 ## Local development
 
-Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, and apply alembic upgrade head before starting the service. Production startup does not create tables automatically.
+Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, set TIMEZ_JWT_SECRET to a random secret of at least 32 characters, set TIMEZ_ALLOWED_HOSTS to a comma-separated allowlist, and apply alembic upgrade head before starting the service. Set TIMEZ_ENABLE_HSTS=1 only when TLS is terminated correctly in front of the service. Production startup does not create tables automatically.
 
 ## Endpoints
 
@@ -34,6 +37,6 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 
 ## Important limits before public production
 
-The dashboard is served from the same origin as the API and keeps its short-lived bearer token in sessionStorage. This is a preview UX, not a substitute for a hardened browser session architecture.
+The dashboard is served from the same origin as the API and keeps its access and refresh tokens in sessionStorage. It rotates refresh tokens automatically and revokes the session on logout. This is still a preview browser-session design; a hardened HttpOnly-cookie flow and independent browser security review remain future work.
 
-This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (workspace, project, forecast, and actual creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, request limits, and a WAF/API gateway before exposing it publicly. The existing local MCP store remains single-user and is not tenant-isolated.
+This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (workspace, project, forecast, and actual creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
