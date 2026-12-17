@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Time Estimation"
+  short_description: "Create transparent effort and delivery estimates."
+  default_prompt: "Use TimeZ Time Estimation to break down this work, estimate O/M/P effort, show uncertainty and dependencies, and define how to recalibrate."
