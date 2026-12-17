@@ -215,14 +215,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         yield
         engine.dispose()
 
-    app = FastAPI(title="TimeZ API", version="0.7.0", lifespan=lifespan)
+    app = FastAPI(title="TimeZ API", version="0.8.0", lifespan=lifespan)
     app.state.session_factory = factory
     app.state.jwt_secret = secret
     app.state.engine = engine
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.7.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.8.0"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
     def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
