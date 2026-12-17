@@ -18,6 +18,7 @@ python -m pip install -e ".[dev,mcp]"
 pytest
 python scripts/validate_skills.py
 python scripts/validate_plugin.py
+python scripts/run_calibration_benchmark.py
 ```
 
 ## MCP capabilities
