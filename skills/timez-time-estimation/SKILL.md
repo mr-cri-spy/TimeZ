@@ -1,0 +1,21 @@
+---
+name: timez-time-estimation
+description: Use whenever an agent scopes, estimates, plans, schedules, prioritizes, or reports progress on a task, feature, bug fix, migration, project, or deployment. Produces transparent three-point effort and elapsed-time estimates with confidence, dependencies, and calibration.
+---
+# TimeZ Time Estimation
+
+1. Inspect evidence: repository condition, patterns, tests, integrations, deployment, comparable actuals, and acceptance criteria.
+2. Decompose until each work item has one observable completion condition.
+3. Estimate active effort in hours: optimistic O, most likely M, pessimistic P. Compute PERT = (O + 4M + P) / 6.
+4. Explain confidence using evidence quality, novelty, hidden dependencies, external approvals, environment uncertainty, and ambiguity.
+5. Add explicit contingency; raise it for novel integrations, unclear scope, weak tests, security-sensitive work, and external dependencies.
+6. Convert effort to elapsed time only after stating team capacity, work hours, parallelism, and dependency constraints.
+7. Re-estimate when scope, evidence, blockers, or velocity changes.
+
+Never guarantee an exact finish time. Never equate LOC, tokens, or file count with effort. Separate waiting from active effort. Avoid double-counting parallel work. Do not call confidence intervals calibrated without historical residual data.
+
+## Learning loop
+Capture forecast and actual effort per task with task class, size, novelty, risk, and variance reason. With a useful sample, compute bias, mean absolute error, and MAPE where valid. Segment by task class; avoid overfitting small samples. Label estimates uncalibrated until comparable observations exist.
+
+## Required report
+O/M/P, PERT expected effort, contingency, range, elapsed-time assumptions, confidence label, key drivers, dependencies, estimate version/date, and unknowns.

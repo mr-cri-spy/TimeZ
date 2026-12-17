@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "timez-agent-intelligence",
+  "version": "0.2.0",
+  "description": "Evidence-based planning, estimation, execution tracking, and calibration tools for AI agents.",
+  "author": { "name": "TimeZ contributors" },
+  "homepage": "https://github.com/mr-cri-spy/TimeZ",
+  "repository": "https://github.com/mr-cri-spy/TimeZ",
+  "license": "MIT",
+  "keywords": ["agent-intelligence", "project-planning", "estimation", "mcp", "calibration"]
+}

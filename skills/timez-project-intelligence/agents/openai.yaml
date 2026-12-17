@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Project Intelligence"
+  short_description: "Plan, estimate, execute, and verify engineering work."
+  default_prompt: "Use TimeZ Project Intelligence to inspect this repository, estimate the work, identify security risks, and execute with verification evidence."

@@ -1,30 +1,38 @@
-# TimeZ — Universal Agent Intelligence
+# TimeZ — Agent Intelligence
 
-TimeZ gives coding agents a repeatable engineering operating system: estimate work before execution, model uncertainty, threat-model changes, verify implementation, and learn from forecast-versus-actual outcomes.
+TimeZ is an evidence-based intelligence layer for AI-assisted engineering. It combines portable agent skills with callable MCP tools for project estimation, execution evidence, and forecast calibration.
 
-## Included
-- Portable Agent Skills: project intelligence, time estimation, security review, and quality gates.
-- .agents/skills/ shared by Antigravity, Codex, and compatible Agent Skills consumers.
-- Claude Code guidance and installer to copy skills into .claude/skills/.
-- Dependency-free PERT estimation library and CLI.
-- CI for tests, lint, compilation, and Bandit static analysis.
+## What TimeZ is
+
+- **Agent Plugin**: a distributable package using the Agent Plugins 1.0.0 layout.
+- **Skills**: reusable instructions under `skills/` that teach agents repeatable engineering workflows.
+- **MCP server**: callable tools that let agents estimate work and store/compare observed outcomes.
+- **Core library**: deterministic PERT estimation and local evidence storage.
 
 ## Quick start
-    python -m venv .venv
-    . .venv/bin/activate
-    python -m pip install -e ".[dev]"
-    python -m pytest
-    python scripts/install_skills.py --target all
 
-Save a JSON file with a tasks array and fields name, optimistic_hours, likely_hours, pessimistic_hours, optional risk, uncertainty, and dependencies. Run: timez-estimate estimate.json
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ".[dev,mcp]"
+pytest
+python scripts/validate_skills.py
+python scripts/validate_plugin.py
+```
 
-## Estimation model
-PERT expected effort is (O + 4M + P) / 6. The utility reports an approximate 90% range, explicit contingency, and risk level. It validates dependencies but does not solve critical-path scheduling. Effort is not calendar duration. Forecasts are uncalibrated until actual effort data exists.
+## MCP tools
 
-## Platform notes
-Antigravity and Codex discover repository skills under .agents/skills/. Claude Code uses .claude/skills/; use the included installer. Gemini CLI supports Agent Skills; verify the discovery location for the installed version. ChatGPT web/Work plugin distribution is not equivalent to placing files in a Git repository.
+- `estimate_project` — estimate task effort and persist a forecast.
+- `record_execution_actual` — record actual task effort and optional evidence.
+- `compare_forecast_actual` — compare actual effort with the latest forecast.
+- `calibration_report` — summarize descriptive forecast error.
 
-## Maturity
-This is an initial foundation, not a production SaaS. No hosted dashboard, persistent team data, integrations, telemetry, ML forecasts, or deployment service are included yet. Bandit is one static check, not a full security audit.
+See [Plugin setup and security notes](docs/PLUGIN.md).
 
-Run pytest, Ruff, compileall, and Bandit before proposing changes. Never commit secrets or personal data in fixtures.
+## Plugin package
+
+The root `plugin.json`, `skills/`, and `mcp.json` follow Agent Plugins 1.0.0. Compatibility mirror skills remain in `.agents/skills/` for repository-native clients. Claude Code users can continue to use the existing installer. Client installation and permissions depend on the selected host; the portable format does not itself guarantee that every agent client can install or run a plugin.
+
+## Data and maturity
+
+MCP records are opt-in and stored locally in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. The calibration report is descriptive and is not ML training. No cloud dashboard, team sync, auth service, automatic agent execution, or production certification is included.

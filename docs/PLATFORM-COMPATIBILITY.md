@@ -1,14 +1,17 @@
 # Platform compatibility
 
-The canonical artifact is a folder containing SKILL.md with YAML frontmatter (name and description) and optional scripts, references, and assets. Keep core instructions platform-neutral.
+TimeZ v0.2 has two integration surfaces:
 
-| Platform | Integration |
+1. Agent Plugins 1.0.0 package at the repository root: `plugin.json`, `skills/`, and `mcp.json`.
+2. Repository-native skills mirror at `.agents/skills/`, plus the Claude Code installer.
+
+| Platform | Integration status |
 |---|---|
-| Google Antigravity | Repository .agents/skills/ |
-| OpenAI Codex | Repository .agents/skills/ |
-| Claude Code | .claude/skills/; use included installer |
-| Gemini CLI | Agent Skills support; verify discovery path against installed CLI version |
-| ChatGPT desktop | Skills can be created/discovered in the desktop app; repository files alone do not install into an account |
-| ChatGPT web / Work | Plugin distribution is distinct from a repository skill folder |
+| Agent Plugins 1.0.0-compatible clients | Portable manifest, skills, and MCP configuration; actual support depends on client version and supported transports |
+| OpenAI Codex | Repository-native `.agents/skills/` mirror |
+| Google Antigravity | Repository-native `.agents/skills/` mirror |
+| Claude Code | Existing installer copies skills to `.claude/skills/`; native plugin support is client/version-specific |
+| Gemini CLI | Agent Skills support exists; discovery path and Agent Plugins support must be checked against the installed CLI version |
+| ChatGPT web / Work | A GitHub repository does not automatically install a plugin into a ChatGPT account |
 
-Do not claim universal automatic installation. Discovery locations, feature availability, and UI surfaces differ and change. Use official platform documentation for the installed version. The portable source is designed for import when discovery differs.
+Do not claim universal automatic installation. Agent Plugins defines a portable package format, not a universal marketplace, permission model, sandbox, or installation UX. Clients decide which components and transports they support. Confirm compatibility against official documentation for the exact client version before describing an integration as tested.
