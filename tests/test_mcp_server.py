@@ -73,3 +73,40 @@ def test_schedule_project_persists_dependency_forecast(tmp_path, monkeypatch):
     saved = mcp_server.compare_forecast_actual("release")
     assert saved["found"] is True
     assert saved["forecast_task_count"] == 2
+
+
+def test_agent_coordination_mcp_tools(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "agents"))
+    tasks = [{"name": "api", "optimistic_hours": 1, "likely_hours": 2,
+              "pessimistic_hours": 3}]
+    forecast = mcp_server.estimate_project("demo", json.dumps(tasks))
+    first = mcp_server.claim_agent_task(
+        "demo", forecast["forecast_id"], "api", "agent-alpha", 10
+    )
+    assert first["claimed"] is True
+    blocked = mcp_server.claim_agent_task(
+        "demo", forecast["forecast_id"], "api", "agent-beta", 10
+    )
+    assert blocked["claimed"] is False
+    mcp_server.record_agent_event(
+        first["run_id"], "progress", json.dumps({"step": "implementation"})
+    )
+    assert mcp_server.renew_agent_task_claim(first["run_id"], 20)["renewed"] is True
+    mcp_server.finish_agent_run(first["run_id"], "completed", "Implementation done")
+    trace = mcp_server.get_agent_run_trace(first["run_id"])
+    assert trace["found"] is True
+    assert trace["status"] == "completed"
+    assert len(trace["events"]) == 4
+    assert len(mcp_server.list_agent_runs("demo")) == 1
+
+
+def test_agent_event_rejects_unsupported_type(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path / "event-validation"))
+    tasks = [{"name": "api", "optimistic_hours": 1, "likely_hours": 2,
+              "pessimistic_hours": 3}]
+    forecast = mcp_server.estimate_project("demo", json.dumps(tasks))
+    run = mcp_server.claim_agent_task(
+        "demo", forecast["forecast_id"], "api", "agent", 10
+    )
+    with pytest.raises(ValueError, match="Unsupported"):
+        mcp_server.record_agent_event(run["run_id"], "shell", "{}")
