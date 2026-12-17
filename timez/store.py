@@ -513,8 +513,8 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 raise ValueError("Each agent run requires a unique source_run_id")
             _validate_timestamp(item.get("started_at"), "agent run started_at")
             status = item.get("status")
-            if (not isinstance(status, str)
-                    or status not in {"running", "completed", "failed", "cancelled", "interrupted"}):
+            valid_statuses = {"running", "completed", "failed", "cancelled", "interrupted"}
+            if not isinstance(status, str) or status not in valid_statuses:
                 raise ValueError("Invalid agent run status in export")
             source_forecast_id = item.get("forecast_id")
             if source_forecast_id is not None and (
@@ -525,9 +525,12 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             task_name = item.get("task_name")
             agent_name = item.get("agent_name")
             summary = item.get("summary")
-            if (not isinstance(task_name, str) or not task_name or len(task_name) > 120
-                    or not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
-                    or (summary is not None and (not isinstance(summary, str) or len(summary) > 2000))):
+            invalid_task = not isinstance(task_name, str) or not task_name or len(task_name) > 120
+            invalid_agent = not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
+            invalid_summary = summary is not None and (
+                not isinstance(summary, str) or len(summary) > 2000
+            )
+            if invalid_task or invalid_agent or invalid_summary:
                 raise ValueError("Invalid agent run metadata in export")
             if source_forecast_id is not None:
                 restored_forecast = con.execute(
