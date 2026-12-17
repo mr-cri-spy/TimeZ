@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Security Review"
+  short_description: "Threat-model software and prioritize security controls."
+  default_prompt: "Use TimeZ Security Review to threat-model this system, identify evidenced risks, and propose prioritized fixes with verification tests."
