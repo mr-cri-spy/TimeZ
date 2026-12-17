@@ -238,12 +238,20 @@ def test_actuals_and_workspace_calibration_are_forecast_linked(tmp_path):
         )
         assert recorded.status_code == 201
         assert recorded.json()["actual_hours"] == 2.5
-        assert len(client.get(f"{base}/actuals", headers=headers).json()) == 1
+        corrected = client.post(
+            f"{base}/actuals",
+            json={"task_name": "api", "actual_hours": 3.0,
+                  "evidence_ref": "commit:def456", "notes": "Final verified effort"},
+            headers=headers,
+        )
+        assert corrected.status_code == 201
+        assert len(client.get(f"{base}/actuals", headers=headers).json()) == 2
         calibration = client.get(
             f"/v1/workspaces/{workspace['id']}/calibration", headers=headers
         )
         assert calibration.status_code == 200
         assert calibration.json()["sample_count"] == 1
+        assert calibration.json()["mean_absolute_percentage_error"] == 0.5
         assert calibration.json()["evidence_completeness_score"] == 1.0
 
 
