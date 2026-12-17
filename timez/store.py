@@ -103,22 +103,25 @@ def initialize() -> None:
             """)
             con.execute("""
                 INSERT OR IGNORE INTO projects(project_id, created_at, updated_at)
-                SELECT project_id, MIN(created_at), MAX(created_at)
-                FROM forecasts GROUP BY project_id
-            """)
-            con.execute("""
-                INSERT OR IGNORE INTO projects(project_id, created_at, updated_at)
-                SELECT project_id, MIN(recorded_at), MAX(recorded_at)
-                FROM actuals GROUP BY project_id
+                SELECT project_id, MIN(event_time), MAX(event_time)
+                FROM (
+                    SELECT project_id, created_at AS event_time FROM forecasts
+                    UNION ALL
+                    SELECT project_id, recorded_at AS event_time FROM actuals
+                )
+                GROUP BY project_id
             """)
             con.execute("PRAGMA user_version = 2")
 
 
-def _touch_project(con: sqlite3.Connection, project_id: str, timestamp: str) -> None:
+def _touch_project(
+    con: sqlite3.Connection, project_id: str, created_at: str, updated_at: str | None = None
+) -> None:
+    updated_at = updated_at or created_at
     con.execute("""
         INSERT INTO projects(project_id, created_at, updated_at) VALUES(?,?,?)
         ON CONFLICT(project_id) DO UPDATE SET updated_at=excluded.updated_at
-    """, (project_id, timestamp, timestamp))
+    """, (project_id, created_at, updated_at))
 
 
 def save_forecast(project_id: str, tasks: list[dict[str, Any]],
@@ -284,9 +287,12 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             x["recorded_at"] for x in actuals
         ]
         if timestamps:
-            latest = max(datetime.fromisoformat(value).astimezone(timezone.utc)
-                         for value in timestamps).isoformat()
-            _touch_project(con, project_id, latest)
+            normalized = [
+                datetime.fromisoformat(value).astimezone(timezone.utc)
+                for value in timestamps
+            ]
+            _touch_project(con, project_id, min(normalized).isoformat(),
+                           max(normalized).isoformat())
     return {"forecasts_imported": len(forecasts), "actuals_imported": len(actuals)}
 
 
@@ -353,6 +359,27 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         ).fetchone()[0]
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+        else:
+            latest_forecast = con.execute(
+                "SELECT MAX(julianday(created_at)) FROM forecasts WHERE project_id=?",
+                (project_id,),
+            ).fetchone()[0]
+            latest_actual = con.execute(
+                "SELECT MAX(julianday(recorded_at)) FROM actuals WHERE project_id=?",
+                (project_id,),
+            ).fetchone()[0]
+            latest = max(value for value in (latest_forecast, latest_actual)
+                         if value is not None)
+            con.execute(
+                """UPDATE projects SET updated_at=(
+                       SELECT CASE WHEN MAX(julianday(created_at)) >=
+                                             COALESCE(MAX(julianday(recorded_at)), -1)
+                                   THEN MAX(created_at) ELSE MAX(recorded_at) END
+                       FROM forecasts LEFT JOIN actuals USING(project_id)
+                       WHERE forecasts.project_id=?
+                   ) WHERE project_id=?""",
+                (project_id, project_id),
+            )
     return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
 
 
