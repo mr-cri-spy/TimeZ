@@ -22,6 +22,7 @@ def upgrade() -> None:
         Column("revoked_at", DateTime(timezone=True), nullable=True),
     )
     op.create_index("ix_auth_sessions_user_id", "auth_sessions", ["user_id"])
+    op.create_index("ix_auth_sessions_expires_at", "auth_sessions", ["expires_at"])
     op.create_table(
         "refresh_tokens",
         Column("id", String(36), primary_key=True),
@@ -82,5 +83,6 @@ def downgrade() -> None:
     op.drop_index("ix_refresh_tokens_token_hash", table_name="refresh_tokens")
     op.drop_index("ix_refresh_tokens_session_id", table_name="refresh_tokens")
     op.drop_table("refresh_tokens")
+    op.drop_index("ix_auth_sessions_expires_at", table_name="auth_sessions")
     op.drop_index("ix_auth_sessions_user_id", table_name="auth_sessions")
     op.drop_table("auth_sessions")
