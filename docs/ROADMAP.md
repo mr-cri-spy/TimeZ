@@ -6,8 +6,8 @@
 - [x] v0.4 — dependency-aware critical-path forecasting, task windows, slack, and approximate path uncertainty.
 - [x] v0.5 — forecast-version-linked outcomes, historical calibration metrics, evidence-completeness reporting, synthetic benchmark fixture, and regression tests.
 - [x] v0.6 — agent run traces, structured events, renewable task leases, exclusive local task claims, and trace backup/import.
-- [ ] v0.7 — hosted API with authentication, workspace isolation, auditability and governance.
+- [x] v0.7 — optional hosted API with Argon2 authentication, signed access tokens, workspace-scoped projects/forecasts, owner-only creation audit feed, PostgreSQL migrations, and Docker deployment image.
 - [ ] v0.8 — human-facing dashboard for forecast, execution, risk and calibration.
 - [ ] v1.0 — independently security-reviewed, documented, observable production release.
 
-Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments.
+Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: MFA, account recovery, token revocation, rate limiting, full RBAC, comprehensive audit coverage, and independent penetration testing remain required before public production.
