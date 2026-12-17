@@ -43,7 +43,10 @@ class Membership(Base):
 
 class Project(Base):
     __tablename__ = "workspace_projects"
-    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_project_workspace_name"),\n                       UniqueConstraint("id", "workspace_id", name="uq_project_id_workspace"))
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "name", name="uq_project_workspace_name"),
+        UniqueConstraint("id", "workspace_id", name="uq_project_id_workspace"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
