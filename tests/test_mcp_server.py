@@ -44,12 +44,14 @@ def test_project_lifecycle_tools(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="confirm=true"):
         mcp_server.delete_project_history("demo")
     imported = mcp_server.import_project_history("restored", json.dumps(exported))
-    assert imported == {"forecasts_imported": 1, "actuals_imported": 1}
+    assert imported == {"forecasts_imported": 1, "actuals_imported": 1,
+                        "agent_runs_imported": 0, "agent_events_imported": 0}
     preview = mcp_server.manage_project_retention("restored", 30)
     assert preview["dry_run"] is True
     assert preview["forecasts_eligible"] == 0
     deleted = mcp_server.delete_project_history("restored", confirm=True)
-    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1}
+    assert deleted == {"forecasts_deleted": 1, "actuals_deleted": 1,
+                       "agent_runs_deleted": 0}
 
 
 def test_retention_rejects_invalid_days():
