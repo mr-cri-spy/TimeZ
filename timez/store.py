@@ -585,7 +585,12 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             ]
             _touch_project(con, project_id, min(normalized).isoformat(),
                            max(normalized).isoformat())
-    return {"forecasts_imported": len(forecasts), "actuals_imported": len(actuals)}
+    return {
+        "forecasts_imported": len(forecasts),
+        "actuals_imported": len(actuals),
+        "agent_runs_imported": len(agent_runs),
+        "agent_events_imported": len(agent_events),
+    }
 
 
 def delete_project_history(project_id: str) -> dict[str, int]:
