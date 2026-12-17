@@ -1,0 +1,73 @@
+from fastapi.testclient import TestClient
+
+from timez.api.app import create_app
+
+
+SECRET = "test-secret-that-is-at-least-thirty-two-characters"
+
+
+def _client(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'api.db'}", jwt_secret=SECRET)
+    return TestClient(app)
+
+
+def _register_and_login(client, email="one@example.com"):
+    response = client.post("/v1/auth/register", json={"email": email, "password": "a-very-long-test-password"})
+    assert response.status_code == 201
+    token = client.post("/v1/auth/token", json={"email": email, "password": "a-very-long-test-password"})
+    assert token.status_code == 200
+    return {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+
+def test_auth_workspace_and_tenant_scoped_projects(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        created = client.post("/v1/workspaces", json={"name": "Engineering"}, headers=headers)
+        assert created.status_code == 201
+        workspace_id = created.json()["id"]
+        project = client.post(f"/v1/workspaces/{workspace_id}/projects",
+                              json={"name": "TimeZ"}, headers=headers)
+        assert project.status_code == 201
+        assert len(client.get(f"/v1/workspaces/{workspace_id}/projects", headers=headers).json()) == 1
+
+
+def test_workspace_isolation_and_auth_required(tmp_path):
+    with _client(tmp_path) as client:
+        first = _register_and_login(client, "first@example.com")
+        second = _register_and_login(client, "second@example.com")
+        workspace = client.post("/v1/workspaces", json={"name": "Private"}, headers=first).json()
+        denied = client.get(f"/v1/workspaces/{workspace['id']}/projects", headers=second)
+        assert denied.status_code == 404
+        assert client.get("/v1/me").status_code == 401
+
+
+def test_forecast_is_persisted_and_scoped_to_workspace(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post("/v1/workspaces", json={"name": "Workspace"}, headers=headers).json()
+        project = client.post(f"/v1/workspaces/{workspace['id']}/projects",
+                              json={"name": "Project"}, headers=headers).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert forecast.status_code == 201
+        assert forecast.json()["estimate"]["expected_hours"] == 2
+        assert len(client.get(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            headers=headers,
+        ).json()) == 1
+
+
+def test_duplicate_email_and_bad_password_are_rejected(tmp_path):
+    with _client(tmp_path) as client:
+        _register_and_login(client)
+        duplicate = client.post("/v1/auth/register", json={
+            "email": "one@example.com", "password": "a-very-long-test-password"
+        })
+        assert duplicate.status_code == 409
+        invalid = client.post("/v1/auth/token", json={
+            "email": "one@example.com", "password": "wrong-password"
+        })
+        assert invalid.status_code == 401
