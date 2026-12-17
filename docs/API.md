@@ -8,6 +8,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Short-lived signed bearer tokens (30 minutes; HS256).
 - Workspace membership checks on every workspace-scoped request.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
+- Append-only workspace audit events for workspace, project, and forecast creation; the audit feed is owner-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
 - Alembic-managed schema migration and a production Dockerfile.
 
@@ -23,6 +24,7 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - GET /v1/me
 - POST /v1/workspaces and GET /v1/workspaces
 - POST /v1/workspaces/{workspace_id}/projects and GET .../projects
+- GET /v1/workspaces/{workspace_id}/audit-events (workspace owner only)
 - POST /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts and GET .../forecasts
 
 ## Important limits before public production
