@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <title>TimeZ — Engineering Intelligence</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-mark">T</div>
+      <p class="eyebrow">ENGINEERING INTELLIGENCE</p>
+      <h1>Make delivery<br><span>more predictable.</span></h1>
+      <p class="muted">Plan work, capture outcomes, and learn from every forecast.</p>
+      <form id="auth-form">
+        <label>Email<input id="auth-email" type="email" autocomplete="username" required></label>
+        <label>Password<input id="auth-password" type="password" minlength="12" autocomplete="current-password" required></label>
+        <button class="primary full" id="auth-submit">Sign in</button>
+      </form>
+      <p class="auth-switch"><span id="auth-switch-copy">New to TimeZ?</span> <button id="auth-switch" class="text-button">Create account</button></p>
+      <p id="auth-error" class="error" role="alert"></p>
+    </div>
+    <div class="auth-aside">
+      <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+      <div class="aside-copy"><span class="pill">FORECAST → EXECUTION → EVIDENCE</span><h2>Less guesswork.<br>More signal.</h2><p>TimeZ turns task estimates into measurable delivery intelligence.</p></div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <a class="brand" href="#"><span class="brand-mark small">T</span><span>TimeZ<small>INTELLIGENCE</small></span></a>
+      <div class="workspace-label">WORKSPACE</div>
+      <select id="workspace-select" aria-label="Select workspace"></select>
+      <button id="new-workspace" class="sidebar-add">＋ New workspace</button>
+      <nav class="nav">
+        <a class="nav-item active" href="#overview"><span>◫</span> Overview</a>
+        <a class="nav-item" href="#projects"><span>▦</span> Projects</a>
+        <a class="nav-item" href="#forecasts"><span>⌁</span> Forecasts</a>
+        <a class="nav-item" href="#execution"><span>◷</span> Execution</a>
+        <a class="nav-item" href="#calibration"><span>⌘</span> Calibration</a>
+        <a class="nav-item" href="#audit"><span>☷</span> Audit trail</a>
+      </nav>
+      <div class="sidebar-bottom"><div class="avatar" id="user-avatar">U</div><div class="user-meta"><strong id="user-email">Signed in</strong><small id="workspace-role">Workspace member</small></div><button id="logout" class="icon-button" title="Sign out">↗</button></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><div class="breadcrumb">TIMEZ <span>/</span> OVERVIEW</div><h1>Engineering intelligence</h1></div>
+        <div class="top-actions"><span class="live-dot">● Connected</span><button id="refresh" class="secondary">↻ Refresh</button></div>
+      </header>
+
+      <section id="overview" class="welcome">
+        <div><p class="eyebrow">YOUR DELIVERY SIGNAL</p><h2>Turn estimates into <span>evidence.</span></h2><p class="muted">A clear view of planned effort, actual outcomes, and forecast quality.</p></div>
+        <div class="welcome-art"><div class="art-ring ring-a"></div><div class="art-ring ring-b"></div><div class="art-core">TZ</div><span class="art-node node-a"></span><span class="art-node node-b"></span><span class="art-node node-c"></span></div>
+      </section>
+
+      <section class="metric-grid">
+        <article class="metric-card"><div class="metric-top"><span>PROJECTS</span><span class="metric-icon violet">▦</span></div><strong id="metric-projects">0</strong><small>In this workspace</small></article>
+        <article class="metric-card"><div class="metric-top"><span>FORECASTS</span><span class="metric-icon blue">⌁</span></div><strong id="metric-forecasts">0</strong><small>Selected project</small></article>
+        <article class="metric-card"><div class="metric-top"><span>ACTUALS</span><span class="metric-icon green">◷</span></div><strong id="metric-actuals">0</strong><small>Selected project</small></article>
+        <article class="metric-card"><div class="metric-top"><span>CALIBRATION SAMPLES</span><span class="metric-icon amber">⌘</span></div><strong id="metric-samples">0</strong><small>Workspace total</small></article>
+      </section>
+
+      <section id="projects" class="content-grid">
+        <article class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">PORTFOLIO</p><h3>Projects</h3></div><span class="panel-count" id="project-count">0</span></div>
+          <form id="project-form" class="inline-form"><input id="project-name" placeholder="New project name" maxlength="120" required><button class="primary">Create</button></form>
+          <div id="project-list" class="project-list empty-state">Create a project to start forecasting.</div>
+        </article>
+        <article id="forecasts" class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">PLANNING</p><h3>Build a forecast</h3></div><span class="pill subtle">PERT estimate</span></div>
+          <label class="field-label">Project<select id="forecast-project"></select></label>
+          <div class="task-input-grid">
+            <label>Task name<input id="task-name" placeholder="e.g. API integration" maxlength="120"></label>
+            <label>Optimistic (h)<input id="task-o" type="number" min="0" step="0.25" value="2"></label>
+            <label>Likely (h)<input id="task-m" type="number" min="0" step="0.25" value="4"></label>
+            <label>Pessimistic (h)<input id="task-p" type="number" min="0" step="0.25" value="8"></label>
+          </div>
+          <button id="add-task" class="secondary add-task">＋ Add task</button>
+          <div id="task-draft" class="task-draft"><span class="muted">No tasks added yet.</span></div>
+          <div class="form-footer"><span class="muted" id="task-total">0 tasks</span><button id="save-forecast" class="primary" disabled>Generate forecast ↗</button></div>
+          <p id="forecast-error" class="error"></p>
+        </article>
+      </section>
+
+      <section class="content-grid lower-grid">
+        <article class="panel wide">
+          <div class="panel-heading"><div><p class="eyebrow">FORECAST HISTORY</p><h3>Recent forecasts</h3></div><span class="muted" id="forecast-context">Select a project</span></div>
+          <div class="table-wrap"><table><thead><tr><th>FORECAST</th><th>TASKS</th><th>EXPECTED</th><th>RISK</th><th></th></tr></thead><tbody id="forecast-table"><tr><td colspan="5" class="empty-state">No forecasts yet.</td></tr></tbody></table></div>
+        </article>
+        <article id="execution" class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">OUTCOME CAPTURE</p><h3>Record actual effort</h3></div><span class="metric-icon green">◷</span></div>
+          <label class="field-label">Forecast<select id="actual-forecast"></select></label>
+          <label class="field-label">Task<select id="actual-task"></select></label>
+          <label class="field-label">Actual hours<input id="actual-hours" type="number" min="0" step="0.25" placeholder="e.g. 5.5"></label>
+          <label class="field-label">Evidence reference <span class="optional">optional</span><input id="actual-evidence" maxlength="1000" placeholder="Commit, PR, ticket, or document"></label>
+          <label class="field-label">Notes <span class="optional">optional</span><textarea id="actual-notes" rows="2" maxlength="2000" placeholder="What changed the estimate?"></textarea></label>
+          <button id="save-actual" class="primary full">Save actual effort</button>
+          <div id="actual-list" class="actual-list"></div><p id="actual-error" class="error"></p>
+        </article>
+      </section>
+
+      <section id="calibration" class="panel calibration-panel">
+        <div class="panel-heading"><div><p class="eyebrow">LEARNING LOOP</p><h3>Forecast calibration</h3><p class="muted">Descriptive metrics from linked forecasts and actuals—not model training.</p></div><span class="pill subtle" id="calibration-status">Waiting for evidence</span></div>
+        <div class="calibration-grid">
+          <div class="calibration-stat"><small>MEAN ABSOLUTE % ERROR</small><strong id="metric-mape">—</strong><span>Lower is better</span></div>
+          <div class="calibration-stat"><small>FORECAST BIAS</small><strong id="metric-bias">—</strong><span>Positive = overrun</span></div>
+          <div class="calibration-stat"><small>90% INTERVAL COVERAGE</small><strong id="metric-coverage">—</strong><span>Observed sample coverage</span></div>
+          <div class="calibration-stat"><small>EVIDENCE COMPLETENESS</small><strong id="metric-evidence">—</strong><span>Evidence + notes metadata</span></div>
+        </div>
+        <p id="calibration-warning" class="muted small-note">Record actual effort against a forecast to begin measuring calibration.</p>
+      </section>
+
+      <section id="audit" class="panel audit-panel">
+        <div class="panel-heading"><div><p class="eyebrow">GOVERNANCE</p><h3>Workspace audit trail</h3><p class="muted">Resource creation events visible to workspace owners.</p></div><button id="refresh-audit" class="secondary">Refresh trail</button></div>
+        <div id="audit-list" class="audit-list empty-state">No audit events available.</div>
+      </section>
+      <footer>TimeZ <span>·</span> Forecasts are estimates, not delivery guarantees. Calibration is descriptive and sample-dependent.</footer>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

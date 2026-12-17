@@ -13,6 +13,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +21,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from timez.estimator import Task, estimate
-from timez.api.models import AuditEvent, Base, Forecast, Membership, Project, User, Workspace
+from timez.calibration import evaluate_calibration
+from timez.api.models import (
+    Actual, AuditEvent, Base, Forecast, Membership, Project, User, Workspace,
+)
 
 
 bearer = HTTPBearer(auto_error=False)
@@ -45,8 +49,21 @@ class ProjectInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class ForecastTaskInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    optimistic_hours: float = Field(ge=0, allow_inf_nan=False)
+    likely_hours: float = Field(ge=0, allow_inf_nan=False)
+    pessimistic_hours: float = Field(ge=0, allow_inf_nan=False)
+    risk: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
+    uncertainty: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
+    dependencies: list[str] = Field(default_factory=list, max_items=100)
+
+    class Config:
+        extra = "forbid"
+
+
 class ForecastInput(BaseModel):
-    tasks: list[dict] = Field(min_length=1, max_length=500)
+    tasks: list[ForecastTaskInput] = Field(min_length=1, max_length=500)
 
 
 class TokenOutput(BaseModel):
@@ -70,6 +87,26 @@ class ProjectOutput(BaseModel):
     id: str
     workspace_id: str
     name: str
+    created_at: datetime
+
+
+class ActualInput(BaseModel):
+    task_name: str = Field(min_length=1, max_length=120)
+    actual_hours: float = Field(ge=0, allow_inf_nan=False)
+    evidence_ref: str | None = Field(default=None, max_length=1000)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ActualOutput(BaseModel):
+    id: str
+    project_id: str
+    forecast_id: str
+    task_name: str
+    actual_hours: float
+    evidence_ref: str | None
+    notes: str | None
+    recorded_by: str
+    recorded_at: datetime
 
 
 class AuditEventOutput(BaseModel):
@@ -191,14 +228,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         yield
         engine.dispose()
 
-    app = FastAPI(title="TimeZ API", version="0.7.0", lifespan=lifespan)
+    app = FastAPI(title="TimeZ API", version="0.8.0", lifespan=lifespan)
     app.state.session_factory = factory
     app.state.jwt_secret = secret
     app.state.engine = engine
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.7.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.8.0"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
     def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
@@ -279,7 +316,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(
                 status_code=409, detail="Project name already exists in workspace"
             ) from None
-        return ProjectOutput(id=project.id, workspace_id=project.workspace_id, name=project.name)
+        return ProjectOutput(
+            id=project.id, workspace_id=project.workspace_id,
+            name=project.name, created_at=project.created_at,
+        )
 
     @app.get("/v1/workspaces/{workspace_id}/projects", response_model=list[ProjectOutput])
     def list_projects(workspace_id: str, user: Annotated[User, Depends(_current_user)],
@@ -289,7 +329,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             select(Project).where(Project.workspace_id == workspace_id)
             .order_by(Project.created_at)
         ).all()
-        return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name) for p in rows]
+        return [
+            ProjectOutput(
+                id=p.id, workspace_id=p.workspace_id,
+                name=p.name, created_at=p.created_at,
+            ) for p in rows
+        ]
 
     @app.get("/v1/workspaces/{workspace_id}/audit-events",
              response_model=list[AuditEventOutput])
@@ -321,7 +366,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         try:
-            tasks = [Task(**item) for item in data.tasks]
+            task_data = [item.dict() for item in data.tasks]
+            for item in task_data:
+                item["name"] = item["name"].strip()
+                if not item["name"]:
+                    raise ValueError("Task name must not be empty")
+                item["dependencies"] = tuple(item["dependencies"])
+            tasks = [Task(**item) for item in task_data]
             result = estimate(tasks)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -336,6 +387,102 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return ForecastOutput(id=forecast.id, project_id=project_id,
                               estimate=forecast.estimate, tasks=forecast.tasks,
                               created_at=forecast.created_at)
+
+    @app.post(
+        "/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts/{forecast_id}/actuals",
+        response_model=ActualOutput, status_code=201,
+    )
+    def create_actual(workspace_id: str, project_id: str, forecast_id: str,
+                      data: ActualInput,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        forecast = db.scalar(select(Forecast).where(
+            Forecast.id == forecast_id, Forecast.project_id == project_id,
+            Forecast.workspace_id == workspace_id,
+        ))
+        if forecast is None:
+            raise HTTPException(status_code=404, detail="Forecast not found")
+        task_names = {task.get("name") for task in forecast.tasks}
+        task_name = data.task_name.strip()
+        if task_name not in task_names:
+            raise HTTPException(status_code=422, detail="task_name must exist in the forecast")
+        actual = Actual(
+            id=str(uuid.uuid4()), workspace_id=workspace_id, project_id=project_id,
+            forecast_id=forecast_id, task_name=task_name, actual_hours=data.actual_hours,
+            evidence_ref=data.evidence_ref.strip() if data.evidence_ref else None,
+            notes=data.notes.strip() if data.notes else None, recorded_by=user.id,
+        )
+        db.add(actual)
+        _audit(db, workspace_id, user.id, "actual.recorded", "actual", actual.id,
+               {"forecast_id": forecast_id, "task_name": task_name})
+        db.commit()
+        return ActualOutput(
+            id=actual.id, project_id=project_id, forecast_id=forecast_id,
+            task_name=task_name, actual_hours=actual.actual_hours,
+            evidence_ref=actual.evidence_ref, notes=actual.notes,
+            recorded_by=actual.recorded_by, recorded_at=actual.recorded_at,
+        )
+
+    @app.get(
+        "/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts/{forecast_id}/actuals",
+        response_model=list[ActualOutput],
+    )
+    def list_actuals(workspace_id: str, project_id: str, forecast_id: str,
+                     user: Annotated[User, Depends(_current_user)],
+                     db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        forecast_exists = db.scalar(select(Forecast.id).where(
+            Forecast.id == forecast_id, Forecast.project_id == project_id,
+            Forecast.workspace_id == workspace_id,
+        ))
+        if forecast_exists is None:
+            raise HTTPException(status_code=404, detail="Forecast not found")
+        rows = db.scalars(select(Actual).where(
+            Actual.workspace_id == workspace_id, Actual.project_id == project_id,
+            Actual.forecast_id == forecast_id,
+        ).order_by(Actual.recorded_at.desc())).all()
+        return [ActualOutput(
+            id=row.id, project_id=row.project_id, forecast_id=row.forecast_id,
+            task_name=row.task_name, actual_hours=row.actual_hours,
+            evidence_ref=row.evidence_ref, notes=row.notes,
+            recorded_by=row.recorded_by, recorded_at=row.recorded_at,
+        ) for row in rows]
+
+    @app.get("/v1/workspaces/{workspace_id}/calibration")
+    def calibration_report(workspace_id: str,
+                           user: Annotated[User, Depends(_current_user)],
+                           db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        rows = db.execute(
+            select(Actual, Forecast).join(
+                Forecast, Forecast.id == Actual.forecast_id
+            ).where(Actual.workspace_id == workspace_id)
+            .order_by(Actual.recorded_at.desc())
+        ).all()
+        samples = []
+        seen_tasks = set()
+        for actual, forecast in rows:
+            sample_key = (forecast.id, actual.task_name)
+            if sample_key in seen_tasks:
+                continue
+            seen_tasks.add(sample_key)
+            task_data = next(
+                (task for task in forecast.tasks if task.get("name") == actual.task_name), None
+            )
+            if task_data is None:
+                continue
+            independent_task = {**task_data, "dependencies": ()}
+            task_estimate = estimate([Task(**independent_task)])
+            samples.append({
+                "forecast_hours": task_estimate.expected_hours,
+                "interval_low_hours": task_estimate.confidence_low_hours,
+                "interval_high_hours": task_estimate.confidence_high_hours,
+                "actual_hours": actual.actual_hours,
+                "evidence_ref_count": int(bool(actual.evidence_ref)),
+                "notes_count": int(bool(actual.notes)),
+            })
+        return evaluate_calibration(samples)
 
     @app.get("/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts",
              response_model=list[ForecastOutput])
@@ -353,6 +500,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return [ForecastOutput(id=f.id, project_id=f.project_id, estimate=f.estimate,
                                tasks=f.tasks, created_at=f.created_at) for f in rows]
 
+    dashboard_dir = Path(__file__).resolve().parents[2] / "dashboard"
+    if dashboard_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(dashboard_dir), html=True), name="dashboard")
     return app
 
 

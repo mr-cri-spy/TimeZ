@@ -1,0 +1,485 @@
+const $ = (id) => document.getElementById(id);
+const state = {
+  token: sessionStorage.getItem("timez_token"),
+  user: null,
+  workspaces: [],
+  workspaceId: null,
+  projects: [],
+  projectId: null,
+  forecasts: [],
+  forecastId: null,
+  draftTasks: [],
+  registerMode: false,
+};
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  window.clearTimeout(toast.timer);
+  toast.timer = window.setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function setError(id, message = "") {
+  $(id).textContent = message;
+}
+
+async function api(path, options = {}) {
+  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (options.body && typeof options.body !== "string") {
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(options.body);
+  }
+  const response = await fetch(path, { ...options, headers });
+  const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401 && state.token) signOut(false);
+    const detail = payload?.detail;
+    const error = new Error(
+      typeof detail === "string" ? detail : `Request failed (${response.status})`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+function showApp() {
+  $("auth-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+}
+
+function showAuth() {
+  $("app-shell").classList.add("hidden");
+  $("auth-screen").classList.remove("hidden");
+}
+
+function signOut(showMessage = true) {
+  state.token = null;
+  sessionStorage.removeItem("timez_token");
+  state.workspaceId = null;
+  showAuth();
+  if (showMessage) toast("Signed out");
+}
+
+function setAuthMode(register) {
+  state.registerMode = register;
+  $("auth-submit").textContent = register ? "Create account" : "Sign in";
+  $("auth-switch-copy").textContent = register ? "Already have an account?" : "New to TimeZ?";
+  $("auth-switch").textContent = register ? "Sign in" : "Create account";
+  $("auth-password").autocomplete = register ? "new-password" : "current-password";
+}
+
+function option(select, value, label) {
+  const node = document.createElement("option");
+  node.value = value;
+  node.textContent = label;
+  select.append(node);
+}
+
+function clearSelect(select, label) {
+  select.replaceChildren();
+  option(select, "", label);
+}
+
+function dateLabel(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+function createNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+async function loadWorkspaces() {
+  state.workspaces = await api("/v1/workspaces");
+  const select = $("workspace-select");
+  clearSelect(select, "Choose workspace");
+  state.workspaces.forEach((workspace) => option(select, workspace.id, workspace.name));
+  if (!state.workspaces.length) {
+    const name = window.prompt("Create your first TimeZ workspace:");
+    if (name?.trim()) {
+      const created = await api("/v1/workspaces", { method: "POST", body: { name } });
+      state.workspaces = [created];
+      clearSelect(select, "Choose workspace");
+      option(select, created.id, created.name);
+    }
+  }
+  if (state.workspaces.length) {
+    state.workspaceId = state.workspaces[0].id;
+    select.value = state.workspaceId;
+    await loadWorkspace();
+  }
+}
+
+async function loadWorkspace() {
+  state.workspaceId = $("workspace-select").value || state.workspaceId;
+  const role = state.workspaces.find((workspace) => workspace.id === state.workspaceId)?.role;
+  $("workspace-role").textContent = role === "owner" ? "Workspace owner" : "Workspace member";
+  state.projectId = null;
+  state.forecastId = null;
+  await loadProjects();
+  await Promise.all([loadCalibration(), loadAudit()]);
+}
+
+async function loadProjects() {
+  state.projects = await api(`/v1/workspaces/${state.workspaceId}/projects`);
+  $("metric-projects").textContent = state.projects.length;
+  $("project-count").textContent = state.projects.length;
+  const list = $("project-list");
+  list.replaceChildren();
+  const forecastProject = $("forecast-project");
+  clearSelect(forecastProject, "Choose a project");
+  if (!state.projects.length) {
+    list.textContent = "Create a project to start forecasting.";
+    clearForecasts();
+    return;
+  }
+  state.projects.forEach((project) => {
+    option(forecastProject, project.id, project.name);
+    const row = createNode("div", "project-row");
+    row.append(createNode("span", "project-dot"));
+    const info = createNode("div");
+    info.append(createNode("strong", "", project.name));
+    info.append(createNode("small", "", `Created ${dateLabel(project.created_at)}`));
+    const open = createNode("button", "secondary", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => {
+      forecastProject.value = project.id;
+      selectProject(project.id);
+      document.getElementById("forecasts").scrollIntoView({ behavior: "smooth" });
+    });
+    row.append(info, open);
+    list.append(row);
+  });
+  state.projectId = state.projects[0].id;
+  forecastProject.value = state.projectId;
+  await loadForecasts();
+}
+
+function clearForecasts() {
+  state.forecasts = [];
+  state.forecastId = null;
+  $("metric-forecasts").textContent = "0";
+  $("metric-actuals").textContent = "0";
+  $("forecast-context").textContent = "Select a project";
+  $("forecast-table").replaceChildren();
+  $("forecast-table").append(createEmptyRow(5, "No forecasts yet."));
+  clearSelect($("actual-forecast"), "Choose forecast");
+  clearSelect($("actual-task"), "Choose task");
+}
+
+function createEmptyRow(span, message) {
+  const row = document.createElement("tr");
+  const cell = createNode("td", "empty-state", message);
+  cell.colSpan = span;
+  row.append(cell);
+  return row;
+}
+
+async function selectProject(projectId) {
+  state.projectId = projectId;
+  $("forecast-project").value = projectId;
+  await loadForecasts();
+}
+
+async function loadForecasts() {
+  if (!state.projectId) return clearForecasts();
+  state.forecasts = await api(
+    `/v1/workspaces/${state.workspaceId}/projects/${state.projectId}/forecasts`
+  );
+  $("metric-forecasts").textContent = state.forecasts.length;
+  $("forecast-context").textContent = state.projects.find((p) => p.id === state.projectId)?.name || "";
+  const table = $("forecast-table");
+  table.replaceChildren();
+  if (!state.forecasts.length) table.append(createEmptyRow(5, "No forecasts for this project yet."));
+  state.forecasts.forEach((forecast) => {
+    const row = document.createElement("tr");
+    const name = createNode("td", "", dateLabel(forecast.created_at));
+    const tasks = createNode("td", "", forecast.tasks.length);
+    const hours = createNode("td", "", `${forecast.estimate.expected_hours} h`);
+    const risk = createNode("td", "", forecast.estimate.risk_level);
+    const actionCell = document.createElement("td");
+    const action = createNode("button", "table-action", state.forecastId === forecast.id ? "Selected" : "Inspect");
+    action.type = "button";
+    action.addEventListener("click", () => selectForecast(forecast.id));
+    actionCell.append(action);
+    row.append(name, tasks, hours, risk, actionCell);
+    table.append(row);
+  });
+  const actualSelect = $("actual-forecast");
+  clearSelect(actualSelect, "Choose forecast");
+  state.forecasts.forEach((forecast) => {
+    option(actualSelect, forecast.id,
+      `${dateLabel(forecast.created_at)} · ${forecast.estimate.expected_hours}h`);
+  });
+  if (state.forecasts.length) {
+    const selected = state.forecasts.find((f) => f.id === state.forecastId) || state.forecasts[0];
+    await selectForecast(selected.id);
+  } else {
+    state.forecastId = null;
+    clearSelect($("actual-task"), "Choose task");
+    $("actual-list").replaceChildren();
+  }
+  await updateActualCount();
+}
+
+async function selectForecast(forecastId) {
+  state.forecastId = forecastId;
+  $("actual-forecast").value = forecastId;
+  const forecast = state.forecasts.find((item) => item.id === forecastId);
+  clearSelect($("actual-task"), "Choose task");
+  if (forecast) forecast.tasks.forEach((task) => option($("actual-task"), task.name, task.name));
+  await loadActuals();
+  const table = $("forecast-table");
+  table.querySelectorAll(".table-action").forEach((button) => {
+    button.textContent = button.closest("tr")?.firstChild?.textContent ===
+      dateLabel(forecast?.created_at) ? "Selected" : "Inspect";
+  });
+}
+
+async function loadActuals() {
+  if (!state.forecastId) return;
+  const rows = await api(
+    `/v1/workspaces/${state.workspaceId}/projects/${state.projectId}/forecasts/${state.forecastId}/actuals`
+  );
+  const list = $("actual-list");
+  list.replaceChildren();
+  if (!rows.length) {
+    list.append(createNode("p", "muted small-note", "No actual effort recorded for this forecast yet."));
+    return;
+  }
+  list.append(createNode("p", "eyebrow", "RECENT ACTUALS"));
+  rows.slice(0, 4).forEach((actual) => {
+    const row = createNode("div", "actual-row");
+    const left = createNode("div");
+    left.append(createNode("strong", "", actual.task_name));
+    left.append(createNode("small", "", dateLabel(actual.recorded_at)));
+    row.append(left, createNode("b", "", `${actual.actual_hours}h`));
+    list.append(row);
+  });
+}
+
+async function updateActualCount() {
+  let total = 0;
+  for (const forecast of state.forecasts) {
+    const rows = await api(
+      `/v1/workspaces/${state.workspaceId}/projects/${state.projectId}/forecasts/${forecast.id}/actuals`
+    );
+    total += rows.length;
+  }
+  $("metric-actuals").textContent = total;
+}
+
+async function loadCalibration() {
+  const data = await api(`/v1/workspaces/${state.workspaceId}/calibration`);
+  $("metric-samples").textContent = data.sample_count ?? 0;
+  $("metric-mape").textContent = data.mean_absolute_percentage_error == null
+    ? "—" : `${(data.mean_absolute_percentage_error * 100).toFixed(1)}%`;
+  $("metric-bias").textContent = data.mean_signed_percentage_error == null
+    ? "—" : `${data.mean_signed_percentage_error > 0 ? "+" : ""}${(data.mean_signed_percentage_error * 100).toFixed(1)}%`;
+  $("metric-coverage").textContent = data.interval_coverage_90 == null
+    ? "—" : `${(data.interval_coverage_90 * 100).toFixed(0)}%`;
+  $("metric-evidence").textContent = data.evidence_completeness_score == null
+    ? "—" : `${(data.evidence_completeness_score * 100).toFixed(0)}%`;
+  $("calibration-status").textContent = data.sample_count >= 8
+    ? "Exploratory sample available" : data.sample_count
+      ? "Early evidence · small sample" : "Waiting for evidence";
+  $("calibration-warning").textContent = data.warning ||
+    "Record actual effort against a forecast to begin measuring calibration.";
+}
+
+async function loadAudit() {
+  const list = $("audit-list");
+  list.replaceChildren();
+  try {
+    const events = await api(`/v1/workspaces/${state.workspaceId}/audit-events`);
+    if (!events.length) {
+      list.textContent = "No audit events recorded yet.";
+      return;
+    }
+    events.forEach((event) => {
+      const row = createNode("div", "audit-row");
+      row.append(createNode("span", "audit-marker"));
+      const info = createNode("div");
+      info.append(createNode("strong", "", event.action.replaceAll(".", " ")));
+      const detail = event.details?.name || event.details?.task_name ||
+        event.details?.project_id || event.resource_id;
+      info.append(createNode("small", "", `${event.resource_type} · ${detail}`));
+      row.append(info, createNode("time", "", dateLabel(event.created_at)));
+      list.append(row);
+    });
+  } catch (error) {
+    list.textContent = error.status === 403
+      ? "Audit trail is available to workspace owners only."
+      : "Audit trail is unavailable for this workspace.";
+  }
+}
+
+async function refreshAll() {
+  if (!state.workspaceId) return;
+  await loadProjects();
+  await Promise.all([loadCalibration(), loadAudit()]);
+  toast("Workspace data refreshed");
+}
+
+$("auth-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("auth-error");
+  const email = $("auth-email").value.trim();
+  const password = $("auth-password").value;
+  try {
+    if (state.registerMode) {
+      await api("/v1/auth/register", { method: "POST", body: { email, password } });
+    }
+    const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
+    state.token = result.access_token;
+    sessionStorage.setItem("timez_token", state.token);
+    await boot();
+  } catch (error) {
+    setError("auth-error", error.message);
+  }
+});
+
+$("auth-switch").addEventListener("click", () => setAuthMode(!state.registerMode));
+$("logout").addEventListener("click", () => signOut());
+$("workspace-select").addEventListener("change", async () => {
+  try { await loadWorkspace(); } catch (error) { toast(error.message); }
+});
+$("new-workspace").addEventListener("click", async () => {
+  const name = window.prompt("Workspace name:");
+  if (!name?.trim()) return;
+  try {
+    const workspace = await api("/v1/workspaces", { method: "POST", body: { name } });
+    state.workspaces.push(workspace);
+    option($("workspace-select"), workspace.id, workspace.name);
+    $("workspace-select").value = workspace.id;
+    await loadWorkspace();
+    toast("Workspace created");
+  } catch (error) { toast(error.message); }
+});
+$("project-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("project-name").value.trim();
+  if (!name || !state.workspaceId) return;
+  try {
+    const project = await api(`/v1/workspaces/${state.workspaceId}/projects`, {
+      method: "POST", body: { name },
+    });
+    $("project-name").value = "";
+    await loadProjects();
+    $("forecast-project").value = project.id;
+    await selectProject(project.id);
+    await loadAudit();
+    toast("Project created");
+  } catch (error) { toast(error.message); }
+});
+$("forecast-project").addEventListener("change", (event) => selectProject(event.target.value));
+$("add-task").addEventListener("click", () => {
+  const name = $("task-name").value.trim();
+  const optimistic = Number($("task-o").value);
+  const likely = Number($("task-m").value);
+  const pessimistic = Number($("task-p").value);
+  if (!name) return toast("Enter a task name");
+  if (![optimistic, likely, pessimistic].every(Number.isFinite) ||
+      optimistic < 0 || optimistic > likely || likely > pessimistic) {
+    return toast("Use 0 ≤ optimistic ≤ likely ≤ pessimistic");
+  }
+  if (state.draftTasks.some((task) => task.name === name)) return toast("Task names must be unique");
+  state.draftTasks.push({ name, optimistic_hours: optimistic, likely_hours: likely, pessimistic_hours: pessimistic });
+  $("task-name").value = "";
+  renderDraftTasks();
+});
+function renderDraftTasks() {
+  const list = $("task-draft");
+  list.replaceChildren();
+  if (!state.draftTasks.length) list.append(createNode("span", "muted", "No tasks added yet."));
+  state.draftTasks.forEach((task, index) => {
+    const row = createNode("div", "draft-row");
+    row.append(createNode("strong", "", task.name));
+    row.append(createNode("span", "", `${task.optimistic_hours}/${task.likely_hours}/${task.pessimistic_hours}h`));
+    const remove = createNode("button", "", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Remove ${task.name}`);
+    remove.addEventListener("click", () => {
+      state.draftTasks.splice(index, 1);
+      renderDraftTasks();
+    });
+    row.append(remove);
+    list.append(row);
+  });
+  $("task-total").textContent = `${state.draftTasks.length} task(s)`;
+  $("save-forecast").disabled = !state.draftTasks.length || !state.projectId;
+}
+$("save-forecast").addEventListener("click", async () => {
+  setError("forecast-error");
+  if (!state.projectId || !state.draftTasks.length) return;
+  try {
+    await api(`/v1/workspaces/${state.workspaceId}/projects/${state.projectId}/forecasts`, {
+      method: "POST", body: { tasks: state.draftTasks },
+    });
+    state.draftTasks = [];
+    renderDraftTasks();
+    await loadForecasts();
+    await loadCalibration();
+    await loadAudit();
+    toast("Forecast generated and saved");
+  } catch (error) { setError("forecast-error", error.message); }
+});
+$("actual-forecast").addEventListener("change", (event) => selectForecast(event.target.value));
+$("save-actual").addEventListener("click", async () => {
+  setError("actual-error");
+  const forecast = state.forecasts.find((item) => item.id === $("actual-forecast").value);
+  const task = $("actual-task").value;
+  const hours = Number($("actual-hours").value);
+  if (!forecast || !task || !Number.isFinite(hours) || hours < 0) {
+    return setError("actual-error", "Choose a forecast and task, then enter valid actual hours.");
+  }
+  try {
+    await api(
+      `/v1/workspaces/${state.workspaceId}/projects/${state.projectId}/forecasts/${forecast.id}/actuals`,
+      { method: "POST", body: {
+        task_name: task, actual_hours: hours,
+        evidence_ref: $("actual-evidence").value.trim() || null,
+        notes: $("actual-notes").value.trim() || null,
+      }},
+    );
+    $("actual-hours").value = "";
+    $("actual-evidence").value = "";
+    $("actual-notes").value = "";
+    await Promise.all([loadActuals(), updateActualCount(), loadCalibration(), loadAudit()]);
+    toast("Actual effort recorded");
+  } catch (error) { setError("actual-error", error.message); }
+});
+$("refresh").addEventListener("click", () => refreshAll().catch((error) => toast(error.message)));
+$("refresh-audit").addEventListener("click", () => loadAudit().catch((error) => toast(error.message)));
+document.querySelectorAll(".nav-item").forEach((link) => {
+  link.addEventListener("click", () => {
+    document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
+    link.classList.add("active");
+  });
+});
+
+async function boot() {
+  try {
+    const me = await api("/v1/me");
+    state.user = me;
+    $("user-email").textContent = me.email;
+    $("user-avatar").textContent = me.email.slice(0, 1).toUpperCase();
+    showApp();
+    await loadWorkspaces();
+  } catch (error) {
+    signOut(false);
+    if (error.message) setError("auth-error", error.message);
+  }
+}
+
+setAuthMode(false);
+renderDraftTasks();
+if (state.token) boot();
+else showAuth();

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, JSON, String, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, JSON, String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -62,11 +65,14 @@ class Project(Base):
 
 class Forecast(Base):
     __tablename__ = "workspace_forecasts"
-    __table_args__ = (ForeignKeyConstraint(
-        ["project_id", "workspace_id"],
-        ["workspace_projects.id", "workspace_projects.workspace_id"],
-        ondelete="CASCADE", name="fk_forecast_project_workspace",
-    ),)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "workspace_id"],
+            ["workspace_projects.id", "workspace_projects.workspace_id"],
+            ondelete="CASCADE", name="fk_forecast_project_workspace",
+        ),
+        UniqueConstraint("id", "project_id", "workspace_id", name="uq_forecast_scope"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(
@@ -92,3 +98,29 @@ class AuditEvent(Base):
     resource_id: Mapped[str] = mapped_column(String(36))
     details: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Actual(Base):
+    __tablename__ = "workspace_actuals"
+    __table_args__ = (
+        CheckConstraint("actual_hours >= 0", name="ck_actual_nonnegative_hours"),
+        ForeignKeyConstraint(
+            ["forecast_id", "project_id", "workspace_id"],
+            ["workspace_forecasts.id", "workspace_forecasts.project_id",
+             "workspace_forecasts.workspace_id"],
+            ondelete="CASCADE", name="fk_actual_forecast_scope",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    forecast_id: Mapped[str] = mapped_column(String(36), index=True)
+    task_name: Mapped[str] = mapped_column(String(120))
+    actual_hours: Mapped[float] = mapped_column(Float)
+    evidence_ref: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    recorded_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
