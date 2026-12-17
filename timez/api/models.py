@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, JSON, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -43,7 +43,7 @@ class Membership(Base):
 
 class Project(Base):
     __tablename__ = "workspace_projects"
-    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_project_workspace_name"),)
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_project_workspace_name"),\n                       UniqueConstraint("id", "workspace_id", name="uq_project_id_workspace"))
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
@@ -53,10 +53,15 @@ class Project(Base):
 
 class Forecast(Base):
     __tablename__ = "workspace_forecasts"
+    __table_args__ = (ForeignKeyConstraint(
+        ["project_id", "workspace_id"],
+        ["workspace_projects.id", "workspace_projects.workspace_id"],
+        ondelete="CASCADE", name="fk_forecast_project_workspace",
+    ),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
-    project_id: Mapped[str] = mapped_column(ForeignKey("workspace_projects.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
     tasks: Mapped[list] = mapped_column(JSON)
     estimate: Mapped[dict] = mapped_column(JSON)
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
