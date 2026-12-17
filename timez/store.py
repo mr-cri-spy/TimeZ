@@ -738,8 +738,15 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                    ORDER BY julianday(recorded_at) DESC LIMIT 1""",
                 (project_id,),
             ).fetchone()
+            run_time = con.execute(
+                """SELECT COALESCE(finished_at, started_at) FROM agent_runs
+                   WHERE project_id=?
+                   ORDER BY julianday(COALESCE(finished_at, started_at)) DESC LIMIT 1""",
+                (project_id,),
+            ).fetchone()
             timestamps = [
-                row[0] for row in (forecast_time, actual_time) if row is not None
+                row[0] for row in (forecast_time, actual_time, run_time)
+                if row is not None
             ]
             latest = max(
                 datetime.fromisoformat(value).astimezone(timezone.utc)
