@@ -365,6 +365,18 @@ def project_history(project_id: str) -> dict[str, Any]:
             """SELECT task_name, actual_hours, evidence_ref, notes, recorded_at, forecast_id
                FROM actuals WHERE project_id=? ORDER BY id""", (project_id,)
         ).fetchall()
+        runs = con.execute(
+            """SELECT run_id, forecast_id, task_name, agent_name, status,
+                      started_at, finished_at, summary
+               FROM agent_runs WHERE project_id=? ORDER BY started_at, run_id""",
+            (project_id,),
+        ).fetchall()
+        events = con.execute(
+            """SELECT e.run_id, e.event_type, e.payload_json, e.occurred_at
+               FROM agent_events e JOIN agent_runs r ON r.run_id=e.run_id
+               WHERE r.project_id=? ORDER BY e.event_id""",
+            (project_id,),
+        ).fetchall()
     return {
         "format": "timez-project-history",
         "export_version": EXPORT_VERSION,
@@ -376,6 +388,18 @@ def project_history(project_id: str) -> dict[str, Any]:
             for row in forecasts
         ],
         "actuals": [dict(row) for row in actuals],
+        "agent_runs": [
+            {"source_run_id": row["run_id"], "forecast_id": row["forecast_id"],
+             "task_name": row["task_name"], "agent_name": row["agent_name"],
+             "status": row["status"], "started_at": row["started_at"],
+             "finished_at": row["finished_at"], "summary": row["summary"]}
+            for row in runs
+        ],
+        "agent_events": [
+            {"source_run_id": row["run_id"], "event_type": row["event_type"],
+             "payload": json.loads(row["payload_json"]), "occurred_at": row["occurred_at"]}
+            for row in events
+        ],
     }
 
 
@@ -386,16 +410,20 @@ def import_project_history(project_id: str, payload: dict[str, Any],
     if not isinstance(payload, dict) or payload.get("format") != "timez-project-history":
         raise ValueError("Unsupported TimeZ export format")
     export_version = payload.get("export_version")
-    if export_version not in (1, EXPORT_VERSION):
+    if export_version not in (1, 2, EXPORT_VERSION):
         raise ValueError("Unsupported export version")
     if not isinstance(payload.get("project_id"), str) or not payload["project_id"].strip():
         raise ValueError("Export project_id is required")
     _validate_timestamp(payload.get("exported_at"), "exported_at")
     forecasts = payload.get("forecasts")
     actuals = payload.get("actuals")
-    if not isinstance(forecasts, list) or not isinstance(actuals, list):
+    agent_runs = payload.get("agent_runs", [])
+    agent_events = payload.get("agent_events", [])
+    if (not isinstance(forecasts, list) or not isinstance(actuals, list)
+            or not isinstance(agent_runs, list) or not isinstance(agent_events, list)):
         raise ValueError("Export forecasts and actuals must be arrays")
-    if len(forecasts) > 10000 or len(actuals) > 100000:
+    if (len(forecasts) > 10000 or len(actuals) > 100000
+            or len(agent_runs) > 100000 or len(agent_events) > 1_000_000):
         raise ValueError("Export exceeds the supported record limits")
     for item in forecasts:
         if (not isinstance(item, dict) or not isinstance(item.get("tasks"), list)
@@ -439,6 +467,8 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 "Project already has records; set replace_existing=true to replace them"
             )
         if replace_existing:
+            con.execute("DELETE FROM task_claims WHERE project_id=?", (project_id,))
+            con.execute("DELETE FROM agent_runs WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
@@ -472,6 +502,59 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                  item.get("evidence_ref"), item.get("notes"), item["recorded_at"],
                  forecast_id_map.get(source_forecast_id)),
             )
+        run_id_map: dict[str, str] = {}
+        for item in agent_runs:
+            source_run_id = item.get("source_run_id")
+            if not isinstance(source_run_id, str) or not source_run_id or source_run_id in run_id_map:
+                raise ValueError("Each agent run requires a unique source_run_id")
+            _validate_timestamp(item.get("started_at"), "agent run started_at")
+            status = item.get("status")
+            if status not in {"running", "completed", "failed", "cancelled", "interrupted"}:
+                raise ValueError("Invalid agent run status in export")
+            source_forecast_id = item.get("forecast_id")
+            if source_forecast_id is not None and source_forecast_id not in forecast_id_map:
+                raise ValueError("Agent run references a forecast missing from this export")
+            task_name = item.get("task_name")
+            agent_name = item.get("agent_name")
+            summary = item.get("summary")
+            if (not isinstance(task_name, str) or not task_name or len(task_name) > 120
+                    or not isinstance(agent_name, str) or not agent_name or len(agent_name) > 120
+                    or (summary is not None and (not isinstance(summary, str) or len(summary) > 2000))):
+                raise ValueError("Invalid agent run metadata in export")
+            new_run_id = str(uuid.uuid4())
+            run_id_map[source_run_id] = new_run_id
+            finished_at = item.get("finished_at")
+            if finished_at is not None:
+                _validate_timestamp(finished_at, "agent run finished_at")
+            imported_status = "interrupted" if status == "running" else status
+            if status == "running":
+                finished_at = _now()
+                summary = "Imported from an active run; original lease was not restored."
+            con.execute(
+                """INSERT INTO agent_runs(
+                       run_id, project_id, forecast_id, task_name, agent_name, status,
+                       started_at, finished_at, summary
+                   ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (new_run_id, project_id, forecast_id_map.get(source_forecast_id),
+                 task_name, agent_name, imported_status, item["started_at"],
+                 finished_at, summary),
+            )
+        for item in agent_events:
+            source_run_id = item.get("source_run_id")
+            if source_run_id not in run_id_map:
+                raise ValueError("Agent event references a run missing from this export")
+            event_type = item.get("event_type")
+            event_payload = item.get("payload")
+            if not isinstance(event_type, str) or not isinstance(event_payload, dict):
+                raise ValueError("Invalid agent event in export")
+            encoded = json.dumps(event_payload, allow_nan=False)
+            if len(encoded.encode("utf-8")) > 16384:
+                raise ValueError("Imported agent event exceeds 16 KB")
+            _validate_timestamp(item.get("occurred_at"), "agent event occurred_at")
+            _append_agent_event(
+                con, run_id_map[source_run_id], event_type, event_payload, item["occurred_at"]
+            )
+
         timestamps = [x["created_at"] for x in forecasts] + [
             x["recorded_at"] for x in actuals
         ]
