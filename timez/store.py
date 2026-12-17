@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
-EXPORT_VERSION = 1
+SCHEMA_VERSION = 3
+EXPORT_VERSION = 2
 
 
 def _now() -> str:
@@ -112,6 +112,16 @@ def initialize() -> None:
                 GROUP BY project_id
             """)
             con.execute("PRAGMA user_version = 2")
+            version = 2
+        if version < 3:
+            con.execute(
+                "ALTER TABLE actuals ADD COLUMN forecast_id INTEGER REFERENCES forecasts(id)"
+            )
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_actuals_forecast_task "
+                "ON actuals(forecast_id, task_name)"
+            )
+            con.execute("PRAGMA user_version = 3")
 
 
 def _touch_project(
@@ -154,14 +164,23 @@ def latest_forecast(project_id: str) -> dict[str, Any] | None:
 
 
 def record_actual(project_id: str, task_name: str, actual_hours: float,
-                  evidence_ref: str | None, notes: str | None) -> int:
+                  evidence_ref: str | None, notes: str | None,
+                  forecast_id: int | None = None) -> int:
     initialize()
     timestamp = _now()
     with _connect() as con:
+        if forecast_id is not None:
+            owner = con.execute(
+                "SELECT project_id FROM forecasts WHERE id=?", (forecast_id,)
+            ).fetchone()
+            if owner is None or owner["project_id"] != project_id:
+                raise ValueError("forecast_id must identify a forecast in this project")
         cur = con.execute(
-            """INSERT INTO actuals(project_id,task_name,actual_hours,evidence_ref,notes,recorded_at)
-               VALUES(?,?,?,?,?,?)""",
-            (project_id, task_name, actual_hours, evidence_ref, notes, timestamp),
+            """INSERT INTO actuals(
+                   project_id, task_name, actual_hours, evidence_ref, notes, recorded_at,
+                   forecast_id
+               ) VALUES(?,?,?,?,?,?,?)""",
+            (project_id, task_name, actual_hours, evidence_ref, notes, timestamp, forecast_id),
         )
         _touch_project(con, project_id, timestamp)
         return int(cur.lastrowid)
@@ -181,6 +200,76 @@ def actuals_for_project(project_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def actuals_for_forecast(project_id: str, forecast_id: int) -> list[dict[str, Any]]:
+    initialize()
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT task_name, SUM(actual_hours) AS actual_hours,
+                      COUNT(*) AS records,
+                      SUM(CASE WHEN evidence_ref IS NOT NULL AND evidence_ref != ''
+                               THEN 1 ELSE 0 END) AS evidence_ref_count,
+                      SUM(CASE WHEN notes IS NOT NULL AND notes != ''
+                               THEN 1 ELSE 0 END) AS notes_count
+               FROM actuals
+               WHERE project_id=? AND forecast_id=?
+               GROUP BY task_name ORDER BY task_name""",
+            (project_id, forecast_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def unlinked_actual_count(project_id: str) -> int:
+    initialize()
+    with _connect() as con:
+        return int(con.execute(
+            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND forecast_id IS NULL",
+            (project_id,),
+        ).fetchone()[0])
+
+
+def calibration_samples(project_id: str) -> list[dict[str, Any]]:
+    """Return task-level forecast/actual pairs, never mixing unrelated forecasts."""
+    initialize()
+    with _connect() as con:
+        forecasts = con.execute(
+            "SELECT id, tasks_json FROM forecasts WHERE project_id=? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+        samples: list[dict[str, Any]] = []
+        for forecast in forecasts:
+            actual_rows = con.execute(
+                """SELECT task_name, SUM(actual_hours) AS actual_hours,
+                          SUM(CASE WHEN evidence_ref IS NOT NULL AND evidence_ref != ''
+                                   THEN 1 ELSE 0 END) AS evidence_ref_count,
+                          SUM(CASE WHEN notes IS NOT NULL AND notes != ''
+                                   THEN 1 ELSE 0 END) AS notes_count
+                   FROM actuals WHERE project_id=? AND forecast_id=?
+                   GROUP BY task_name""",
+                (project_id, forecast["id"]),
+            ).fetchall()
+            actuals = {row["task_name"]: dict(row) for row in actual_rows}
+            for task in json.loads(forecast["tasks_json"]):
+                actual = actuals.get(task["name"])
+                if actual is None:
+                    continue
+                expected = (
+                    task["optimistic_hours"] + 4 * task["likely_hours"]
+                    + task["pessimistic_hours"]
+                ) / 6
+                deviation = (task["pessimistic_hours"] - task["optimistic_hours"]) / 6
+                samples.append({
+                    "forecast_id": forecast["id"],
+                    "task_name": task["name"],
+                    "forecast_hours": expected,
+                    "actual_hours": actual["actual_hours"],
+                    "interval_low_hours": max(0.0, expected - 1.645 * deviation),
+                    "interval_high_hours": expected + 1.645 * deviation,
+                    "evidence_ref_count": actual["evidence_ref_count"],
+                    "notes_count": actual["notes_count"],
+                })
+    return samples
+
+
 def project_history(project_id: str) -> dict[str, Any]:
     """Return all project records in a portable, versioned export envelope."""
     initialize()
@@ -190,7 +279,7 @@ def project_history(project_id: str) -> dict[str, Any]:
                WHERE project_id=? ORDER BY id""", (project_id,)
         ).fetchall()
         actuals = con.execute(
-            """SELECT task_name, actual_hours, evidence_ref, notes, recorded_at
+            """SELECT task_name, actual_hours, evidence_ref, notes, recorded_at, forecast_id
                FROM actuals WHERE project_id=? ORDER BY id""", (project_id,)
         ).fetchall()
     return {
@@ -213,7 +302,8 @@ def import_project_history(project_id: str, payload: dict[str, Any],
     initialize()
     if not isinstance(payload, dict) or payload.get("format") != "timez-project-history":
         raise ValueError("Unsupported TimeZ export format")
-    if payload.get("export_version") != EXPORT_VERSION:
+    export_version = payload.get("export_version")
+    if export_version not in (1, EXPORT_VERSION):
         raise ValueError("Unsupported export version")
     if not isinstance(payload.get("project_id"), str) or not payload["project_id"].strip():
         raise ValueError("Export project_id is required")
@@ -268,20 +358,32 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+        forecast_id_map: dict[int, int] = {}
         for item in forecasts:
-            con.execute(
+            source_id = item.get("source_id")
+            if isinstance(source_id, bool) or not isinstance(source_id, int) or source_id < 1:
+                raise ValueError("Each forecast requires a positive integer source_id")
+            if source_id in forecast_id_map:
+                raise ValueError("Duplicate forecast source_id in export")
+            cur = con.execute(
                 """INSERT INTO forecasts(project_id,tasks_json,estimate_json,created_at)
                    VALUES(?,?,?,?)""",
                 (project_id, json.dumps(item["tasks"], allow_nan=False),
                  json.dumps(item["estimate"], allow_nan=False), item["created_at"]),
             )
+            forecast_id_map[source_id] = int(cur.lastrowid)
         for item in actuals:
+            source_forecast_id = item.get("forecast_id") if export_version >= 2 else None
+            if source_forecast_id is not None and source_forecast_id not in forecast_id_map:
+                raise ValueError("Actual references a forecast missing from this export")
             con.execute(
                 """INSERT INTO actuals(
-                       project_id, task_name, actual_hours, evidence_ref, notes, recorded_at
-                   ) VALUES(?,?,?,?,?,?)""",
+                       project_id, task_name, actual_hours, evidence_ref, notes,
+                       recorded_at, forecast_id
+                   ) VALUES(?,?,?,?,?,?,?)""",
                 (project_id, item["task_name"], float(item["actual_hours"]),
-                 item.get("evidence_ref"), item.get("notes"), item["recorded_at"]),
+                 item.get("evidence_ref"), item.get("notes"), item["recorded_at"],
+                 forecast_id_map.get(source_forecast_id)),
             )
         timestamps = [x["created_at"] for x in forecasts] + [
             x["recorded_at"] for x in actuals
@@ -306,8 +408,8 @@ def delete_project_history(project_id: str) -> dict[str, int]:
         actuals = con.execute(
             "SELECT COUNT(*) FROM actuals WHERE project_id=?", (project_id,)
         ).fetchone()[0]
-        con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
+        con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
     return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
 
