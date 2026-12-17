@@ -49,8 +49,21 @@ class ProjectInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
 
 
+class ForecastTaskInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    optimistic_hours: float = Field(ge=0, allow_inf_nan=False)
+    likely_hours: float = Field(ge=0, allow_inf_nan=False)
+    pessimistic_hours: float = Field(ge=0, allow_inf_nan=False)
+    risk: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
+    uncertainty: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
+    dependencies: list[str] = Field(default_factory=list)
+
+    class Config:
+        extra = "forbid"
+
+
 class ForecastInput(BaseModel):
-    tasks: list[dict] = Field(min_length=1, max_length=500)
+    tasks: list[ForecastTaskInput] = Field(min_length=1, max_length=500)
 
 
 class TokenOutput(BaseModel):
@@ -353,7 +366,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         try:
-            tasks = [Task(**item) for item in data.tasks]
+            task_data = [item.dict() for item in data.tasks]
+            for item in task_data:
+                item["name"] = item["name"].strip()
+                if not item["name"]:
+                    raise ValueError("Task name must not be empty")
+                item["dependencies"] = tuple(item["dependencies"])
+            tasks = [Task(**item) for item in task_data]
             result = estimate(tasks)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
