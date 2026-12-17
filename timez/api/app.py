@@ -335,14 +335,52 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         yield
         engine.dispose()
 
-    app = FastAPI(title="TimeZ API", version="0.8.0", lifespan=lifespan)
+    app = FastAPI(
+        title="TimeZ API", version="0.9.0", lifespan=lifespan,
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
+    if production:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 1_048_576:
+                    return JSONResponse(
+                        status_code=413, content={"detail": "Request body exceeds 1 MiB"}
+                    )
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid content length"})
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        if request.url.path not in {"/docs", "/redoc"}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'self'; frame-ancestors 'none'"
+            )
+        if request.url.path.startswith("/v1/"):
+            response.headers["Cache-Control"] = "no-store"
+        if production and os.getenv("TIMEZ_ENABLE_HSTS") == "1":
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        return response
     app.state.session_factory = factory
     app.state.jwt_secret = secret
     app.state.engine = engine
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.8.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.9.0"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
     def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
@@ -556,6 +594,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             WorkspaceInvite.workspace_id == workspace_id,
             WorkspaceInvite.revoked_at.is_(None),
             WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.expires_at > datetime.now(timezone.utc),
         ).order_by(WorkspaceInvite.created_at.desc())).all()
         return [InviteOutput(
             id=row.id, email=row.email, role=row.role, expires_at=row.expires_at,
