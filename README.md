@@ -29,6 +29,7 @@ python scripts/validate_plugin.py
 - `calibration_report` — summarize descriptive forecast error.
 
 **Project history**
+- `list_projects` — discover known project IDs and record counts.
 - `export_project_history` — export a versioned project backup.
 - `import_project_history` — validate and restore an export without overwriting existing data by default.
 - `manage_project_retention` — preview or delete old records for one project.
