@@ -20,6 +20,7 @@ jobs:
       - run: python scripts/validate_skills.py
       - run: python scripts/validate_plugin.py
       - run: ruff check . --select E,F
+      - run: node --check dashboard/app.js
       - run: python -m compileall -q timez scripts tests
       - run: bandit -q -r timez scripts
 
