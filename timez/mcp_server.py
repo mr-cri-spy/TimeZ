@@ -249,8 +249,10 @@ def record_agent_event(run_id: str, event_type: str,
         "progress", "tool_call", "tool_result", "decision", "checkpoint",
         "approval_requested", "approval_resolved", "error", "note",
     }
-    if event_type not in allowed:
+    if not isinstance(event_type, str) or event_type not in allowed:
         raise ValueError("Unsupported agent event_type")
+    if len(payload_json.encode("utf-8")) > 16384:
+        raise ValueError("event payload exceeds 16 KB")
     payload = json.loads(payload_json)
     return store.record_agent_event(run_id, event_type, payload)
 
@@ -262,8 +264,8 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
     status must be completed, failed, or cancelled.
     """
     run_id = _identifier(run_id, "run_id")
-    if len(summary) > 2000:
-        raise ValueError("summary exceeds 2000 characters")
+    if not isinstance(summary, str) or len(summary) > 2000:
+        raise ValueError("summary must be a string of at most 2000 characters")
     return store.finish_agent_run(run_id, status, summary)
 
 
