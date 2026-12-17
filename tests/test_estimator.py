@@ -29,7 +29,8 @@ def test_empty_and_invalid_contingency():
         estimate([])
     with pytest.raises(ValueError):
         estimate([Task("a", 1, 2, 3)], 2)
-\n
+
+
 def test_rejects_dependency_cycles():
     with pytest.raises(ValueError, match="cycle"):
         estimate([
