@@ -131,26 +131,10 @@ def compare_forecast_actual(project_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def calibration_report(project_id: str) -> dict[str, Any]:
-    """Summarize forecast accuracy from the latest forecast and recorded task actuals."""
-    comparison = compare_forecast_actual(project_id)
-    if not comparison.get("found"):
-        return comparison
-    measured = [r for r in comparison["tasks"]
-                if r["actual_hours"] is not None and r["forecast_hours"] > 0]
-    if not measured:
-        return {"project_id": project_id, "sample_count": 0,
-                "message": "Record actual task effort before calibration can be assessed."}
-    errors = [(r["actual_hours"] - r["forecast_hours"]) / r["forecast_hours"]
-              for r in measured]
-    return {
-        "project_id": project_id, "sample_count": len(measured),
-        "mean_absolute_percentage_error": round(sum(abs(e) for e in errors) / len(errors), 4),
-        "mean_signed_percentage_error": round(sum(errors) / len(errors), 4),
-        "evidence_backed_samples": sum(r["evidence_records"] > 0 for r in measured),
-        "warning": "Descriptive metrics only. Small or non-comparable samples are not "
-                   "a reliable basis for changing the estimation model.",
-    }
-
+    """Evaluate all forecast-linked task outcomes and produce exploratory calibration bins."""
+    project_id = _identifier(project_id, "project_id")
+    metrics = evaluate_calibration(store.calibration_samples(project_id))
+    return {"project_id": project_id, **metrics}
 
 @mcp.tool()
 def export_project_history(project_id: str) -> dict[str, Any]:
