@@ -355,8 +355,8 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 "Project already has records; set replace_existing=true to replace them"
             )
         if replace_existing:
-            con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
+            con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
         forecast_id_map: dict[int, int] = {}
         for item in forecasts:
@@ -425,9 +425,14 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
             (project_id, cutoff),
         ).fetchone()[0]
         actuals = con.execute(
-            """SELECT COUNT(*) FROM actuals
-               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
-            (project_id, cutoff),
+            """SELECT COUNT(*) FROM actuals a
+               WHERE a.project_id=? AND (
+                   julianday(a.recorded_at)<julianday(?) OR a.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
     return {"project_id": project_id, "cutoff": cutoff,
             "forecasts_eligible": forecasts, "actuals_eligible": actuals}
@@ -444,18 +449,28 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
             (project_id, cutoff),
         ).fetchone()[0]
         actuals = con.execute(
-            """SELECT COUNT(*) FROM actuals
-               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
-            (project_id, cutoff),
+            """SELECT COUNT(*) FROM actuals a
+               WHERE a.project_id=? AND (
+                   julianday(a.recorded_at)<julianday(?) OR a.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
+        con.execute(
+            """DELETE FROM actuals
+               WHERE project_id=? AND (
+                   julianday(recorded_at)<julianday(?) OR forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        )
         con.execute(
             """DELETE FROM forecasts
                WHERE project_id=? AND julianday(created_at)<julianday(?)""",
-            (project_id, cutoff),
-        )
-        con.execute(
-            """DELETE FROM actuals
-               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
             (project_id, cutoff),
         )
         remaining = con.execute(
