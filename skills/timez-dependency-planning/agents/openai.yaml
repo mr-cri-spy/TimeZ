@@ -1,0 +1,4 @@
+interface:
+  display_name: "TimeZ Dependency Planning"
+  short_description: "Forecast dependency bottlenecks and critical paths"
+  default_prompt: "Decompose this engineering work into a dependency graph and produce a TimeZ critical-path forecast with explicit assumptions."
