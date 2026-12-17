@@ -9,6 +9,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY timez ./timez
 COPY migrations ./migrations
+COPY dashboard ./dashboard
 COPY alembic.ini ./alembic.ini
 RUN python -m pip install --no-cache-dir '.[api]'
 
