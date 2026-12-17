@@ -21,7 +21,12 @@ class Task:
             raise ValueError("Durations must be non-negative")
         if not self.optimistic_hours <= self.likely_hours <= self.pessimistic_hours:
             raise ValueError("Require optimistic <= likely <= pessimistic")
-        if (\n            not isfinite(self.risk)\n            or not isfinite(self.uncertainty)\n            or not 0 <= self.risk <= 1\n            or not 0 <= self.uncertainty <= 1\n        ):
+        if (
+            not isfinite(self.risk)
+            or not isfinite(self.uncertainty)
+            or not 0 <= self.risk <= 1
+            or not 0 <= self.uncertainty <= 1
+        ):
             raise ValueError("risk and uncertainty must be between 0 and 1")
 
 @dataclass(frozen=True)
