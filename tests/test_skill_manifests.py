@@ -1,4 +1,3 @@
-from pathlib import Path
 from scripts.validate_skills import SKILLS, validate
 
 def test_all_skill_manifests_are_valid():
