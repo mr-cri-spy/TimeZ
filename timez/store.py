@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from timez.estimator import Task, estimate
+
 SCHEMA_VERSION = 3
 EXPORT_VERSION = 2
 
@@ -27,6 +29,40 @@ def _validate_timestamp(value: str, label: str) -> None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{label} must include a timezone offset")
 
+
+
+def _validate_forecast_tasks(raw: Any) -> None:
+    if not isinstance(raw, list) or not raw or len(raw) > 500:
+        raise ValueError("Imported forecast tasks must contain 1-500 tasks")
+    tasks: list[Task] = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise ValueError("Imported task must have a string name")
+        dependencies = item.get("dependencies", [])
+        if (not isinstance(dependencies, list)
+                or any(not isinstance(dep, str) for dep in dependencies)):
+            raise ValueError("Imported task dependencies must be an array of strings")
+        values: dict[str, float] = {}
+        for field in (
+            "optimistic_hours", "likely_hours", "pessimistic_hours", "risk", "uncertainty"
+        ):
+            default = 0 if field in ("risk", "uncertainty") else None
+            value = item.get(field, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"Imported task field {field} must be numeric")
+            values[field] = float(value)
+        task = Task(
+            name=item["name"],
+            optimistic_hours=values["optimistic_hours"],
+            likely_hours=values["likely_hours"],
+            pessimistic_hours=values["pessimistic_hours"],
+            risk=values["risk"],
+            uncertainty=values["uncertainty"],
+            dependencies=tuple(dependencies),
+        )
+        task.validate()
+        tasks.append(task)
+    estimate(tasks)
 
 def _retention_cutoff(older_than_days: int) -> str:
     if isinstance(older_than_days, bool) or not isinstance(older_than_days, int):
@@ -320,6 +356,7 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 or not isinstance(item.get("created_at"), str)):
             raise ValueError("Invalid forecast record in export")
         _validate_timestamp(item["created_at"], "forecast created_at")
+        _validate_forecast_tasks(item["tasks"])
         json.dumps(item["tasks"], allow_nan=False)
         json.dumps(item["estimate"], allow_nan=False)
     for item in actuals:
