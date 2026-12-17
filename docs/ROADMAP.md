@@ -1,18 +1,13 @@
-# Roadmap
+# TimeZ roadmap
 
-## v0.1 foundation
-- [x] Portable project, estimation, security, and quality skills
-- [x] PERT estimation utility and CLI
-- [x] Agent guidance and installer
-- [x] CI and unit tests
+- [x] v0.1 — estimation foundation, portable skills, CI.
+- [x] v0.2 — Agent Plugins 1.0.0 package, local MCP server, forecast/actual records, comparison and descriptive calibration.
+- [ ] v0.3 — versioned project history, schema migrations, export/import, retention and deletion controls.
+- [ ] v0.4 — dependency-aware scheduling and forecast ranges with calibrated uncertainty.
+- [ ] v0.5 — benchmark datasets, calibration curves, regression tests, evidence quality scoring.
+- [ ] v0.6 — agent-run tracing and multi-agent coordination adapters.
+- [ ] v0.7 — hosted API with authentication, workspace isolation, auditability and governance.
+- [ ] v0.8 — human-facing dashboard for forecast, execution, risk and calibration.
+- [ ] v1.0 — independently security-reviewed, documented, observable production release.
 
-## Next
-- [ ] Skill manifest validator and compatibility smoke tests on real agent versions
-- [ ] Dependency-aware critical-path and capacity scheduling
-- [ ] Forecast/actual dataset and calibration metrics with opt-in data controls
-- [ ] Task archetypes and evidence-backed priors
-- [ ] Versioned OWASP control map
-- [ ] Optional dashboard/API after privacy, tenant isolation, and threat modelling
-- [ ] Release packaging and published skill bundle
-
-Every milestone needs acceptance criteria, a three-point estimate, security review, automated tests, and documented compatibility.
+A feature is not considered learning until TimeZ has sufficient comparable verified outcomes, documented evaluation, and tests showing improvement without regression.
