@@ -9,7 +9,6 @@ TARGETS = {
     "claude": Path(".claude/skills"),
     "codex": Path(".agents/skills"),
     "antigravity": Path(".agents/skills"),
-    "gemini": Path(".agents/skills"),
 }
 
 def main():
