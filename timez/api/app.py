@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import asdict
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -144,7 +145,14 @@ def _membership(db: Session, workspace_id: str, user_id: str) -> Membership:
 
 def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                create_schema: bool | None = None) -> FastAPI:
-    url = database_url or os.getenv("TIMEZ_API_DATABASE_URL", "sqlite:///./timez_api.sqlite3")
+    configured_url = database_url or os.getenv("TIMEZ_API_DATABASE_URL")
+    if configured_url is None:
+        data_dir = Path.home() / ".timez"
+        data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(data_dir, 0o700)
+        url = f"sqlite:///{data_dir / 'api.sqlite3'}"
+    else:
+        url = configured_url
     secret = jwt_secret if jwt_secret is not None else os.getenv("TIMEZ_JWT_SECRET")
     production = os.getenv("TIMEZ_ENV") == "production"
     if production and not url.startswith("postgresql+psycopg://"):
@@ -155,6 +163,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
+    sqlite_file = None
+    if url.startswith("sqlite:///") and not is_sqlite_memory:
+        sqlite_file = Path(url.removeprefix("sqlite:///").split("?")[0]).expanduser()
+        if not sqlite_file.is_absolute():
+            sqlite_file = Path.cwd() / sqlite_file
     engine_options = {"pool_pre_ping": True}
     if url.startswith("sqlite:"):
         engine_options["connect_args"] = {"check_same_thread": False}
@@ -173,6 +186,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     async def lifespan(app: FastAPI):
         if auto_schema:
             Base.metadata.create_all(engine)
+        if sqlite_file is not None and sqlite_file.exists():
+            os.chmod(sqlite_file, 0o600)
         yield
         engine.dispose()
 
