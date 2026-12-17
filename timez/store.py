@@ -17,6 +17,25 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _validate_timestamp(value: str, label: str) -> None:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be an ISO-8601 timestamp")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{label} must include a timezone offset")
+
+
+def _retention_cutoff(older_than_days: int) -> str:
+    if isinstance(older_than_days, bool) or not isinstance(older_than_days, int):
+        raise ValueError("older_than_days must be an integer")
+    if older_than_days < 1 or older_than_days > 36500:
+        raise ValueError("older_than_days must be between 1 and 36500")
+    return (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
+
+
 def _data_dir() -> Path:
     raw = os.environ.get("TIMEZ_DATA_DIR")
     path = Path(raw).expanduser() if raw else Path.home() / ".timez"
@@ -204,6 +223,7 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 or not isinstance(item.get("estimate"), dict)
                 or not isinstance(item.get("created_at"), str)):
             raise ValueError("Invalid forecast record in export")
+        _validate_timestamp(item["created_at"], "forecast created_at")
         json.dumps(item["tasks"], allow_nan=False)
         json.dumps(item["estimate"], allow_nan=False)
     for item in actuals:
@@ -215,6 +235,11 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             raise ValueError("Invalid actual_hours in export")
         if not isinstance(item.get("recorded_at"), str):
             raise ValueError("Invalid actual timestamp in export")
+        _validate_timestamp(item["recorded_at"], "actual recorded_at")
+        task_name = item["task_name"]
+        if (not task_name or len(task_name) > 120
+                or any(ord(char) < 32 for char in task_name)):
+            raise ValueError("Invalid task_name in export")
         evidence_ref = item.get("evidence_ref")
         notes = item.get("notes")
         if evidence_ref is not None and (
@@ -276,7 +301,7 @@ def delete_project_history(project_id: str) -> dict[str, int]:
 def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
     """Count records older than a cutoff without modifying any data."""
     initialize()
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
+    cutoff = _retention_cutoff(older_than_days)
     with _connect() as con:
         forecasts = con.execute(
             "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND created_at<?",
@@ -291,16 +316,25 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
 
 
 def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
-    """Delete records older than a validated cutoff for one project."""
-    preview = retention_preview(project_id, older_than_days)
+    """Delete records older than a validated cutoff atomically for one project."""
+    initialize()
+    cutoff = _retention_cutoff(older_than_days)
     with _connect() as con:
+        forecasts = con.execute(
+            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND created_at<?",
+            (project_id, cutoff),
+        ).fetchone()[0]
+        actuals = con.execute(
+            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND recorded_at<?",
+            (project_id, cutoff),
+        ).fetchone()[0]
         con.execute(
             "DELETE FROM forecasts WHERE project_id=? AND created_at<?",
-            (project_id, preview["cutoff"]),
+            (project_id, cutoff),
         )
         con.execute(
             "DELETE FROM actuals WHERE project_id=? AND recorded_at<?",
-            (project_id, preview["cutoff"]),
+            (project_id, cutoff),
         )
         remaining = con.execute(
             """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
@@ -309,5 +343,4 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         ).fetchone()[0]
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
-    return {"forecasts_deleted": preview["forecasts_eligible"],
-            "actuals_deleted": preview["actuals_eligible"]}
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
