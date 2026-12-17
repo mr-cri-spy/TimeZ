@@ -212,6 +212,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
         raise ValueError("Unsupported TimeZ export format")
     if payload.get("export_version") != EXPORT_VERSION:
         raise ValueError("Unsupported export version")
+    if not isinstance(payload.get("project_id"), str) or not payload["project_id"].strip():
+        raise ValueError("Export project_id is required")
+    _validate_timestamp(payload.get("exported_at"), "exported_at")
     forecasts = payload.get("forecasts")
     actuals = payload.get("actuals")
     if not isinstance(forecasts, list) or not isinstance(actuals, list):
@@ -278,7 +281,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             x["recorded_at"] for x in actuals
         ]
         if timestamps:
-            _touch_project(con, project_id, max(timestamps))
+            latest = max(datetime.fromisoformat(value).astimezone(timezone.utc)
+                         for value in timestamps).isoformat()
+            _touch_project(con, project_id, latest)
     return {"forecasts_imported": len(forecasts), "actuals_imported": len(actuals)}
 
 
@@ -304,11 +309,11 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
     cutoff = _retention_cutoff(older_than_days)
     with _connect() as con:
         forecasts = con.execute(
-            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND created_at<?",
+            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND julianday(created_at)<julianday(?)",
             (project_id, cutoff),
         ).fetchone()[0]
         actuals = con.execute(
-            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND recorded_at<?",
+            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND julianday(recorded_at)<julianday(?)",
             (project_id, cutoff),
         ).fetchone()[0]
     return {"project_id": project_id, "cutoff": cutoff,
