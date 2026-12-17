@@ -258,7 +258,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             (project_id, project_id),
         ).fetchone()[0]
         if existing and not replace_existing:
-            raise ValueError("Project already has records; set replace_existing=true to replace them")
+            raise ValueError(
+                "Project already has records; set replace_existing=true to replace them"
+            )
         if replace_existing:
             con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
             con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
@@ -272,8 +274,9 @@ def import_project_history(project_id: str, payload: dict[str, Any],
             )
         for item in actuals:
             con.execute(
-                """INSERT INTO actuals(project_id,task_name,actual_hours,evidence_ref,notes,recorded_at)
-                   VALUES(?,?,?,?,?,?)""",
+                """INSERT INTO actuals(
+                       project_id, task_name, actual_hours, evidence_ref, notes, recorded_at
+                   ) VALUES(?,?,?,?,?,?)""",
                 (project_id, item["task_name"], float(item["actual_hours"]),
                  item.get("evidence_ref"), item.get("notes"), item["recorded_at"]),
             )
@@ -309,11 +312,13 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
     cutoff = _retention_cutoff(older_than_days)
     with _connect() as con:
         forecasts = con.execute(
-            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND julianday(created_at)<julianday(?)",
+            """SELECT COUNT(*) FROM forecasts
+               WHERE project_id=? AND julianday(created_at)<julianday(?)""",
             (project_id, cutoff),
         ).fetchone()[0]
         actuals = con.execute(
-            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND julianday(recorded_at)<julianday(?)",
+            """SELECT COUNT(*) FROM actuals
+               WHERE project_id=? AND julianday(recorded_at)<julianday(?)""",
             (project_id, cutoff),
         ).fetchone()[0]
     return {"project_id": project_id, "cutoff": cutoff,
