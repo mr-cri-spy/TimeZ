@@ -1,9 +1,10 @@
+import importlib
 import json
 
 import pytest
 
-mcp = pytest.importorskip("mcp")
-from timez import mcp_server
+pytest.importorskip("mcp")
+mcp_server = importlib.import_module("timez.mcp_server")
 
 
 def test_estimate_and_compare(tmp_path, monkeypatch):
