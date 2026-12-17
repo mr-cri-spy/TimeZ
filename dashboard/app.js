@@ -36,7 +36,11 @@ async function api(path, options = {}) {
   if (!response.ok) {
     if (response.status === 401 && state.token) signOut(false);
     const detail = payload?.detail;
-    throw new Error(typeof detail === "string" ? detail : `Request failed (${response.status})`);
+    const error = new Error(
+      typeof detail === "string" ? detail : `Request failed (${response.status})`,
+    );
+    error.status = response.status;
+    throw error;
   }
   return payload;
 }
@@ -311,7 +315,7 @@ async function loadAudit() {
       list.append(row);
     });
   } catch (error) {
-    list.textContent = error.message.includes("403")
+    list.textContent = error.status === 403
       ? "Audit trail is available to workspace owners only."
       : "Audit trail is unavailable for this workspace.";
   }
