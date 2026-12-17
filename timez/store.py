@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -209,12 +210,18 @@ def import_project_history(project_id: str, payload: dict[str, Any],
         if not isinstance(item, dict) or not isinstance(item.get("task_name"), str):
             raise ValueError("Invalid actual record in export")
         hours = item.get("actual_hours")
-        if isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours < 0:
+        if (isinstance(hours, bool) or not isinstance(hours, (int, float))
+                or not math.isfinite(hours) or hours < 0 or hours > 1_000_000):
             raise ValueError("Invalid actual_hours in export")
         if not isinstance(item.get("recorded_at"), str):
             raise ValueError("Invalid actual timestamp in export")
-        if len(item.get("evidence_ref") or "") > 500 or len(item.get("notes") or "") > 2000:
-            raise ValueError("Imported evidence_ref or notes exceeds limits")
+        evidence_ref = item.get("evidence_ref")
+        notes = item.get("notes")
+        if evidence_ref is not None and (
+                not isinstance(evidence_ref, str) or len(evidence_ref) > 500):
+            raise ValueError("Invalid evidence_ref in export")
+        if notes is not None and (not isinstance(notes, str) or len(notes) > 2000):
+            raise ValueError("Invalid notes in export")
 
     with _connect() as con:
         existing = con.execute(
