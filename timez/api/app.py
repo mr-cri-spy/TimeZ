@@ -97,7 +97,9 @@ def _current_user(
     db: Annotated[Session, Depends(_session)],
 ) -> User:
     if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required"
+        )
     try:
         payload = jwt.decode(
             credentials.credentials, _secret(request), algorithms=["HS256"],
@@ -217,7 +219,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).where(Membership.user_id == user.id)).all()
         return [WorkspaceOutput(id=w.id, name=w.name, role=role) for w, role in rows]
 
-    @app.post("/v1/workspaces/{workspace_id}/projects", response_model=ProjectOutput, status_code=201)
+    @app.post(
+        "/v1/workspaces/{workspace_id}/projects",
+        response_model=ProjectOutput, status_code=201,
+    )
     def create_project(workspace_id: str, data: ProjectInput,
                        user: Annotated[User, Depends(_current_user)],
                        db: Annotated[Session, Depends(_session)]):
@@ -231,14 +236,19 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             db.commit()
         except IntegrityError:
             db.rollback()
-            raise HTTPException(status_code=409, detail="Project name already exists in workspace") from None
+            raise HTTPException(
+                status_code=409, detail="Project name already exists in workspace"
+            ) from None
         return ProjectOutput(id=project.id, workspace_id=project.workspace_id, name=project.name)
 
     @app.get("/v1/workspaces/{workspace_id}/projects", response_model=list[ProjectOutput])
     def list_projects(workspace_id: str, user: Annotated[User, Depends(_current_user)],
                       db: Annotated[Session, Depends(_session)]):
         _membership(db, workspace_id, user.id)
-        rows = db.scalars(select(Project).where(Project.workspace_id == workspace_id).order_by(Project.created_at)).all()
+        rows = db.scalars(
+            select(Project).where(Project.workspace_id == workspace_id)
+            .order_by(Project.created_at)
+        ).all()
         return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name) for p in rows]
 
     @app.post("/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts",
