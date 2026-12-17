@@ -1,12 +1,19 @@
-"""Local, opt-in SQLite storage for forecast and actual-effort records."""
+"""Local, opt-in SQLite storage with versioned schema and project data lifecycle controls."""
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+SCHEMA_VERSION = 2
+EXPORT_VERSION = 1
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _data_dir() -> Path:
@@ -34,40 +41,77 @@ def _connect() -> sqlite3.Connection:
 
 
 def initialize() -> None:
+    """Apply forward-only, idempotent schema migrations."""
     with _connect() as con:
-        con.executescript("""
-        CREATE TABLE IF NOT EXISTS forecasts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id TEXT NOT NULL,
-            tasks_json TEXT NOT NULL,
-            estimate_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_forecasts_project
-            ON forecasts(project_id, id DESC);
-        CREATE TABLE IF NOT EXISTS actuals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id TEXT NOT NULL,
-            task_name TEXT NOT NULL,
-            actual_hours REAL NOT NULL CHECK(actual_hours >= 0),
-            evidence_ref TEXT,
-            notes TEXT,
-            recorded_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_actuals_project_task
-            ON actuals(project_id, task_name);
-        """)
+        version = int(con.execute("PRAGMA user_version").fetchone()[0])
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema {version} is newer than supported {SCHEMA_VERSION}"
+            )
+        if version < 1:
+            con.executescript("""
+            CREATE TABLE IF NOT EXISTS forecasts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                tasks_json TEXT NOT NULL,
+                estimate_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_forecasts_project
+                ON forecasts(project_id, id DESC);
+            CREATE TABLE IF NOT EXISTS actuals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                task_name TEXT NOT NULL,
+                actual_hours REAL NOT NULL CHECK(actual_hours >= 0),
+                evidence_ref TEXT,
+                notes TEXT,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_actuals_project_task
+                ON actuals(project_id, task_name);
+            """)
+            con.execute("PRAGMA user_version = 1")
+            version = 1
+        if version < 2:
+            con.execute("""
+                CREATE TABLE IF NOT EXISTS projects (
+                    project_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            con.execute("""
+                INSERT OR IGNORE INTO projects(project_id, created_at, updated_at)
+                SELECT project_id, MIN(created_at), MAX(created_at)
+                FROM forecasts GROUP BY project_id
+            """)
+            con.execute("""
+                INSERT OR IGNORE INTO projects(project_id, created_at, updated_at)
+                SELECT project_id, MIN(recorded_at), MAX(recorded_at)
+                FROM actuals GROUP BY project_id
+            """)
+            con.execute("PRAGMA user_version = 2")
+
+
+def _touch_project(con: sqlite3.Connection, project_id: str, timestamp: str) -> None:
+    con.execute("""
+        INSERT INTO projects(project_id, created_at, updated_at) VALUES(?,?,?)
+        ON CONFLICT(project_id) DO UPDATE SET updated_at=excluded.updated_at
+    """, (project_id, timestamp, timestamp))
 
 
 def save_forecast(project_id: str, tasks: list[dict[str, Any]],
                   estimate: dict[str, Any]) -> int:
     initialize()
+    timestamp = _now()
     with _connect() as con:
         cur = con.execute(
             "INSERT INTO forecasts(project_id,tasks_json,estimate_json,created_at) VALUES(?,?,?,?)",
-            (project_id, json.dumps(tasks), json.dumps(estimate),
-             datetime.now(timezone.utc).isoformat()),
+            (project_id, json.dumps(tasks, allow_nan=False),
+             json.dumps(estimate, allow_nan=False), timestamp),
         )
+        _touch_project(con, project_id, timestamp)
         return int(cur.lastrowid)
 
 
@@ -89,13 +133,14 @@ def latest_forecast(project_id: str) -> dict[str, Any] | None:
 def record_actual(project_id: str, task_name: str, actual_hours: float,
                   evidence_ref: str | None, notes: str | None) -> int:
     initialize()
+    timestamp = _now()
     with _connect() as con:
         cur = con.execute(
             """INSERT INTO actuals(project_id,task_name,actual_hours,evidence_ref,notes,recorded_at)
                VALUES(?,?,?,?,?,?)""",
-            (project_id, task_name, actual_hours, evidence_ref, notes,
-             datetime.now(timezone.utc).isoformat()),
+            (project_id, task_name, actual_hours, evidence_ref, notes, timestamp),
         )
+        _touch_project(con, project_id, timestamp)
         return int(cur.lastrowid)
 
 
@@ -111,3 +156,151 @@ def actuals_for_project(project_id: str) -> list[dict[str, Any]]:
             (project_id,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def project_history(project_id: str) -> dict[str, Any]:
+    """Return all project records in a portable, versioned export envelope."""
+    initialize()
+    with _connect() as con:
+        forecasts = con.execute(
+            """SELECT id, tasks_json, estimate_json, created_at FROM forecasts
+               WHERE project_id=? ORDER BY id""", (project_id,)
+        ).fetchall()
+        actuals = con.execute(
+            """SELECT task_name, actual_hours, evidence_ref, notes, recorded_at
+               FROM actuals WHERE project_id=? ORDER BY id""", (project_id,)
+        ).fetchall()
+    return {
+        "format": "timez-project-history",
+        "export_version": EXPORT_VERSION,
+        "project_id": project_id,
+        "exported_at": _now(),
+        "forecasts": [
+            {"source_id": row["id"], "tasks": json.loads(row["tasks_json"]),
+             "estimate": json.loads(row["estimate_json"]), "created_at": row["created_at"]}
+            for row in forecasts
+        ],
+        "actuals": [dict(row) for row in actuals],
+    }
+
+
+def import_project_history(project_id: str, payload: dict[str, Any],
+                           replace_existing: bool = False) -> dict[str, int]:
+    """Validate and atomically import a project export; never silently overwrite."""
+    initialize()
+    if not isinstance(payload, dict) or payload.get("format") != "timez-project-history":
+        raise ValueError("Unsupported TimeZ export format")
+    if payload.get("export_version") != EXPORT_VERSION:
+        raise ValueError("Unsupported export version")
+    forecasts = payload.get("forecasts")
+    actuals = payload.get("actuals")
+    if not isinstance(forecasts, list) or not isinstance(actuals, list):
+        raise ValueError("Export forecasts and actuals must be arrays")
+    if len(forecasts) > 10000 or len(actuals) > 100000:
+        raise ValueError("Export exceeds the supported record limits")
+    for item in forecasts:
+        if (not isinstance(item, dict) or not isinstance(item.get("tasks"), list)
+                or not isinstance(item.get("estimate"), dict)
+                or not isinstance(item.get("created_at"), str)):
+            raise ValueError("Invalid forecast record in export")
+        json.dumps(item["tasks"], allow_nan=False)
+        json.dumps(item["estimate"], allow_nan=False)
+    for item in actuals:
+        if not isinstance(item, dict) or not isinstance(item.get("task_name"), str):
+            raise ValueError("Invalid actual record in export")
+        hours = item.get("actual_hours")
+        if isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours < 0:
+            raise ValueError("Invalid actual_hours in export")
+        if not isinstance(item.get("recorded_at"), str):
+            raise ValueError("Invalid actual timestamp in export")
+        if len(item.get("evidence_ref") or "") > 500 or len(item.get("notes") or "") > 2000:
+            raise ValueError("Imported evidence_ref or notes exceeds limits")
+
+    with _connect() as con:
+        existing = con.execute(
+            """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
+            (project_id, project_id),
+        ).fetchone()[0]
+        if existing and not replace_existing:
+            raise ValueError("Project already has records; set replace_existing=true to replace them")
+        if replace_existing:
+            con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
+            con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
+            con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+        for item in forecasts:
+            con.execute(
+                """INSERT INTO forecasts(project_id,tasks_json,estimate_json,created_at)
+                   VALUES(?,?,?,?)""",
+                (project_id, json.dumps(item["tasks"], allow_nan=False),
+                 json.dumps(item["estimate"], allow_nan=False), item["created_at"]),
+            )
+        for item in actuals:
+            con.execute(
+                """INSERT INTO actuals(project_id,task_name,actual_hours,evidence_ref,notes,recorded_at)
+                   VALUES(?,?,?,?,?,?)""",
+                (project_id, item["task_name"], float(item["actual_hours"]),
+                 item.get("evidence_ref"), item.get("notes"), item["recorded_at"]),
+            )
+        timestamps = [x["created_at"] for x in forecasts] + [
+            x["recorded_at"] for x in actuals
+        ]
+        if timestamps:
+            _touch_project(con, project_id, max(timestamps))
+    return {"forecasts_imported": len(forecasts), "actuals_imported": len(actuals)}
+
+
+def delete_project_history(project_id: str) -> dict[str, int]:
+    """Permanently delete every forecast and actual for one project."""
+    initialize()
+    with _connect() as con:
+        forecasts = con.execute(
+            "SELECT COUNT(*) FROM forecasts WHERE project_id=?", (project_id,)
+        ).fetchone()[0]
+        actuals = con.execute(
+            "SELECT COUNT(*) FROM actuals WHERE project_id=?", (project_id,)
+        ).fetchone()[0]
+        con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
+        con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
+        con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+
+
+def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
+    """Count records older than a cutoff without modifying any data."""
+    initialize()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
+    with _connect() as con:
+        forecasts = con.execute(
+            "SELECT COUNT(*) FROM forecasts WHERE project_id=? AND created_at<?",
+            (project_id, cutoff),
+        ).fetchone()[0]
+        actuals = con.execute(
+            "SELECT COUNT(*) FROM actuals WHERE project_id=? AND recorded_at<?",
+            (project_id, cutoff),
+        ).fetchone()[0]
+    return {"project_id": project_id, "cutoff": cutoff,
+            "forecasts_eligible": forecasts, "actuals_eligible": actuals}
+
+
+def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
+    """Delete records older than a validated cutoff for one project."""
+    preview = retention_preview(project_id, older_than_days)
+    with _connect() as con:
+        con.execute(
+            "DELETE FROM forecasts WHERE project_id=? AND created_at<?",
+            (project_id, preview["cutoff"]),
+        )
+        con.execute(
+            "DELETE FROM actuals WHERE project_id=? AND recorded_at<?",
+            (project_id, preview["cutoff"]),
+        )
+        remaining = con.execute(
+            """SELECT (SELECT COUNT(*) FROM forecasts WHERE project_id=?) +
+                      (SELECT COUNT(*) FROM actuals WHERE project_id=?)""",
+            (project_id, project_id),
+        ).fetchone()[0]
+        if not remaining:
+            con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+    return {"forecasts_deleted": preview["forecasts_eligible"],
+            "actuals_deleted": preview["actuals_eligible"]}
