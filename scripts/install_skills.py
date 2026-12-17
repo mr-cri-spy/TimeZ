@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Copy portable TimeZ skills into supported agent discovery directories."""
 import argparse
 import shutil
