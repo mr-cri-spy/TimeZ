@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import os
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Annotated
+
+import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from timez.estimator import Task, estimate
+from timez.api.models import AuditEvent, Base, Forecast, Membership, Project, User, Workspace
+
+
+bearer = HTTPBearer(auto_error=False)
+password_hasher = PasswordHasher()
+
+
+class RegisterInput(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=256)
+
+
+class LoginInput(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=256)
+
+
+class WorkspaceInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ProjectInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class ForecastInput(BaseModel):
+    tasks: list[dict] = Field(min_length=1, max_length=500)
+
+
+class TokenOutput(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
+class UserOutput(BaseModel):
+    id: str
+    email: EmailStr
+
+
+class WorkspaceOutput(BaseModel):
+    id: str
+    name: str
+    role: str
+
+
+class ProjectOutput(BaseModel):
+    id: str
+    workspace_id: str
+    name: str
+
+
+class AuditEventOutput(BaseModel):
+    id: str
+    actor_user_id: str
+    action: str
+    resource_type: str
+    resource_id: str
+    details: dict
+    created_at: datetime
+
+
+class ForecastOutput(BaseModel):
+    id: str
+    project_id: str
+    estimate: dict
+    tasks: list[dict]
+    created_at: datetime
+
+
+def _session(request: Request):
+    with request.app.state.session_factory() as db:
+        yield db
+
+
+def _secret(request: Request) -> str:
+    secret = request.app.state.jwt_secret
+    if not secret or len(secret) < 32:
+        raise RuntimeError("TIMEZ_JWT_SECRET must contain at least 32 characters")
+    return secret
+
+
+def _current_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    db: Annotated[Session, Depends(_session)],
+) -> User:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required"
+        )
+    try:
+        payload = jwt.decode(
+            credentials.credentials, _secret(request), algorithms=["HS256"],
+            issuer="timez-api", options={"require": ["exp", "iat", "sub", "iss"]},
+        )
+        user_id = payload.get("sub")
+        if not isinstance(user_id, str):
+            raise ValueError("missing subject")
+    except (jwt.InvalidTokenError, ValueError, RuntimeError):
+        raise HTTPException(status_code=401, detail="Invalid or expired access token") from None
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+    return user
+
+
+def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
+           resource_type: str, resource_id: str, details: dict | None = None) -> None:
+    db.add(AuditEvent(
+        id=str(uuid.uuid4()), workspace_id=workspace_id, actor_user_id=actor_user_id,
+        action=action, resource_type=resource_type, resource_id=resource_id,
+        details=details or {},
+    ))
+
+
+def _membership(db: Session, workspace_id: str, user_id: str) -> Membership:
+    membership = db.get(Membership, (workspace_id, user_id))
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return membership
+
+
+def create_app(database_url: str | None = None, jwt_secret: str | None = None,
+               create_schema: bool | None = None) -> FastAPI:
+    configured_url = database_url or os.getenv("TIMEZ_API_DATABASE_URL")
+    if configured_url is None:
+        data_dir = Path.home() / ".timez"
+        data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(data_dir, 0o700)
+        url = f"sqlite:///{data_dir / 'api.sqlite3'}"
+    else:
+        url = configured_url
+    secret = jwt_secret if jwt_secret is not None else os.getenv("TIMEZ_JWT_SECRET")
+    production = os.getenv("TIMEZ_ENV") == "production"
+    if production and not url.startswith("postgresql+psycopg://"):
+        raise RuntimeError("Production deployments require PostgreSQL via postgresql+psycopg://")
+    if production and create_schema is True:
+        raise RuntimeError("Production schema changes must be applied with Alembic")
+    if production and (not secret or len(secret) < 32):
+        raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    auto_schema = create_schema if create_schema is not None else not production
+    is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
+    sqlite_file = None
+    if url.startswith("sqlite:///") and not is_sqlite_memory:
+        sqlite_file = Path(url.removeprefix("sqlite:///").split("?")[0]).expanduser()
+        if not sqlite_file.is_absolute():
+            sqlite_file = Path.cwd() / sqlite_file
+    engine_options = {"pool_pre_ping": True}
+    if url.startswith("sqlite:"):
+        engine_options["connect_args"] = {"check_same_thread": False}
+        if is_sqlite_memory:
+            engine_options["poolclass"] = StaticPool
+    engine = create_engine(url, **engine_options)
+    if url.startswith("sqlite:"):
+        @event.listens_for(engine, "connect")
+        def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if auto_schema:
+            Base.metadata.create_all(engine)
+        if sqlite_file is not None and sqlite_file.exists():
+            os.chmod(sqlite_file, 0o600)
+        yield
+        engine.dispose()
+
+    app = FastAPI(title="TimeZ API", version="0.7.0", lifespan=lifespan)
+    app.state.session_factory = factory
+    app.state.jwt_secret = secret
+    app.state.engine = engine
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "service": "timez-api", "version": "0.7.0"}
+
+    @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
+    def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
+        user = User(id=str(uuid.uuid4()), email=str(data.email).lower(),
+                    password_hash=password_hasher.hash(data.password))
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Email already registered") from None
+        return UserOutput(id=user.id, email=user.email)
+
+    @app.post("/v1/auth/token", response_model=TokenOutput)
+    def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
+        user = db.scalar(select(User).where(User.email == str(data.email).lower()))
+        valid = False
+        if user is not None:
+            try:
+                valid = password_hasher.verify(user.password_hash, data.password)
+            except (VerifyMismatchError, VerificationError, InvalidHashError):
+                valid = False
+        if not valid or user is None:
+            raise HTTPException(status_code=401, detail="Incorrect email or password")
+        secret = _secret(request)
+        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+        token = jwt.encode({"sub": user.id, "iat": datetime.now(timezone.utc),
+                            "exp": expires, "iss": "timez-api"}, secret, algorithm="HS256")
+        return TokenOutput(access_token=token, expires_in=1800)
+
+    @app.get("/v1/me", response_model=UserOutput)
+    def me(user: Annotated[User, Depends(_current_user)]):
+        return UserOutput(id=user.id, email=user.email)
+
+    @app.post("/v1/workspaces", response_model=WorkspaceOutput, status_code=201)
+    def create_workspace(data: WorkspaceInput, user: Annotated[User, Depends(_current_user)],
+                         db: Annotated[Session, Depends(_session)]):
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Workspace name must not be empty")
+        workspace = Workspace(id=str(uuid.uuid4()), name=name, owner_user_id=user.id)
+        db.add(workspace)
+        db.flush()
+        membership = Membership(workspace_id=workspace.id, user_id=user.id, role="owner")
+        db.add(membership)
+        _audit(db, workspace.id, user.id, "workspace.created", "workspace", workspace.id,
+               {"name": workspace.name})
+        db.commit()
+        return WorkspaceOutput(id=workspace.id, name=workspace.name, role="owner")
+
+    @app.get("/v1/workspaces", response_model=list[WorkspaceOutput])
+    def list_workspaces(user: Annotated[User, Depends(_current_user)],
+                        db: Annotated[Session, Depends(_session)]):
+        rows = db.execute(select(Workspace, Membership.role).join(
+            Membership, Membership.workspace_id == Workspace.id
+        ).where(Membership.user_id == user.id)).all()
+        return [WorkspaceOutput(id=w.id, name=w.name, role=role) for w, role in rows]
+
+    @app.post(
+        "/v1/workspaces/{workspace_id}/projects",
+        response_model=ProjectOutput, status_code=201,
+    )
+    def create_project(workspace_id: str, data: ProjectInput,
+                       user: Annotated[User, Depends(_current_user)],
+                       db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Project name must not be empty")
+        project = Project(id=str(uuid.uuid4()), workspace_id=workspace_id, name=name)
+        db.add(project)
+        _audit(db, workspace_id, user.id, "project.created", "project", project.id,
+               {"name": project.name})
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(
+                status_code=409, detail="Project name already exists in workspace"
+            ) from None
+        return ProjectOutput(id=project.id, workspace_id=project.workspace_id, name=project.name)
+
+    @app.get("/v1/workspaces/{workspace_id}/projects", response_model=list[ProjectOutput])
+    def list_projects(workspace_id: str, user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        rows = db.scalars(
+            select(Project).where(Project.workspace_id == workspace_id)
+            .order_by(Project.created_at)
+        ).all()
+        return [ProjectOutput(id=p.id, workspace_id=p.workspace_id, name=p.name) for p in rows]
+
+    @app.get("/v1/workspaces/{workspace_id}/audit-events",
+             response_model=list[AuditEventOutput])
+    def list_audit_events(workspace_id: str,
+                          user: Annotated[User, Depends(_current_user)],
+                          db: Annotated[Session, Depends(_session)]):
+        membership = _membership(db, workspace_id, user.id)
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Workspace owner role required")
+        rows = db.scalars(
+            select(AuditEvent).where(AuditEvent.workspace_id == workspace_id)
+            .order_by(AuditEvent.created_at.desc()).limit(100)
+        ).all()
+        return [AuditEventOutput(
+            id=row.id, actor_user_id=row.actor_user_id, action=row.action,
+            resource_type=row.resource_type, resource_id=row.resource_id,
+            details=row.details, created_at=row.created_at,
+        ) for row in rows]
+
+    @app.post("/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts",
+              response_model=ForecastOutput, status_code=201)
+    def create_forecast(workspace_id: str, project_id: str, data: ForecastInput,
+                        user: Annotated[User, Depends(_current_user)],
+                        db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        project = db.scalar(select(Project).where(
+            Project.id == project_id, Project.workspace_id == workspace_id
+        ))
+        if project is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        try:
+            tasks = [Task(**item) for item in data.tasks]
+            result = estimate(tasks)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        task_data = [asdict(task) for task in tasks]
+        forecast = Forecast(id=str(uuid.uuid4()), workspace_id=workspace_id,
+                            project_id=project_id, tasks=task_data,
+                            estimate=result.to_dict(), created_by=user.id)
+        db.add(forecast)
+        _audit(db, workspace_id, user.id, "forecast.created", "forecast", forecast.id,
+               {"project_id": project_id, "task_count": len(tasks)})
+        db.commit()
+        return ForecastOutput(id=forecast.id, project_id=project_id,
+                              estimate=forecast.estimate, tasks=forecast.tasks,
+                              created_at=forecast.created_at)
+
+    @app.get("/v1/workspaces/{workspace_id}/projects/{project_id}/forecasts",
+             response_model=list[ForecastOutput])
+    def list_forecasts(workspace_id: str, project_id: str,
+                       user: Annotated[User, Depends(_current_user)],
+                       db: Annotated[Session, Depends(_session)]):
+        _membership(db, workspace_id, user.id)
+        rows = db.scalars(select(Forecast).where(
+            Forecast.workspace_id == workspace_id, Forecast.project_id == project_id
+        ).order_by(Forecast.created_at.desc())).all()
+        if db.scalar(select(Project.id).where(
+            Project.id == project_id, Project.workspace_id == workspace_id
+        )) is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return [ForecastOutput(id=f.id, project_id=f.project_id, estimate=f.estimate,
+                               tasks=f.tasks, created_at=f.created_at) for f in rows]
+
+    return app
+
+
+app = create_app()

@@ -10,7 +10,8 @@ TimeZ separates reusable agent procedures from callable tools and evidence recor
 6. **Calibration engine**: version-linked forecast/actual samples, percentage error, signed bias, interval coverage, evidence metadata completeness, and exploratory forecast quantile bins.
 7. **Agent trace engine**: run lifecycle, ordered structured events, task ownership, renewable leases, and exclusive task claims.
 8. **Local evidence store**: opt-in SQLite, schema migrations, forecast-linked actuals, project export/import, retention, and deletion.
-9. **Benchmarks**: deterministic synthetic fixtures test metric calculations; they are not real-world performance evidence.
+9. **Hosted API (optional)**: FastAPI, Argon2 password hashing, signed short-lived bearer tokens, SQLAlchemy persistence, Alembic migrations, and workspace-scoped project/forecast records, and owner-readable creation audit events. This data plane is separate from the local MCP store.
+10. **Benchmarks**: deterministic synthetic fixtures test metric calculations; they are not real-world performance evidence.
 
 Forecast lifecycle: intake -> task decomposition -> O/M/P effort estimates -> dependency graph -> critical-path forecast -> task claim -> agent execution -> structured events -> forecast-linked actuals -> historical evaluation -> calibration review.
 
@@ -22,4 +23,4 @@ Calibration metrics are descriptive. The evidence-completeness score measures wh
 
 The scheduler uses PERT effort hours as duration proxies and assumes unlimited parallel capacity. It does not model staffing, resource contention, calendars, holidays, or task switching. Its confidence interval uses variance on one expected critical path; path switching under uncertainty is not simulated.
 
-The current MCP storage model is local single-user storage. SQLite task claims coordinate only processes sharing the same database on one host; they are not distributed locks and do not provide multi-host orchestration or tenant isolation. Future hosted architecture must add authenticated workspaces, tenant-scoped records, distributed coordination, audit logs, service-level safeguards, and independent security review.
+The MCP storage model remains local single-user storage. SQLite task claims coordinate only processes sharing the same database on one host; they are not distributed locks and do not provide multi-host orchestration or tenant isolation. The optional hosted API introduces a separate PostgreSQL-capable, workspace-scoped data plane with membership checks and composite tenant constraints. It remains a foundation: distributed agent coordination, audit-event pipeline, operational controls, account recovery, MFA, token revocation, rate limiting, and independent security review are still required before production.

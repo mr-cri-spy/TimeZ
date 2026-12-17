@@ -1,0 +1,211 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect, select
+
+from timez.api.app import create_app
+from timez.api.models import Membership, User
+
+
+SECRET = "test-secret-that-is-at-least-thirty-two-characters"
+
+
+def _client(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'api.db'}", jwt_secret=SECRET)
+    return TestClient(app)
+
+
+def _register_and_login(client, email="one@example.com"):
+    response = client.post(
+        "/v1/auth/register",
+        json={"email": email, "password": "a-very-long-test-password"},
+    )
+    assert response.status_code == 201
+    token = client.post(
+        "/v1/auth/token",
+        json={"email": email, "password": "a-very-long-test-password"},
+    )
+    assert token.status_code == 200
+    return {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+
+def test_auth_workspace_and_tenant_scoped_projects(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        created = client.post("/v1/workspaces", json={"name": "Engineering"}, headers=headers)
+        assert created.status_code == 201
+        workspace_id = created.json()["id"]
+        project = client.post(f"/v1/workspaces/{workspace_id}/projects",
+                              json={"name": "TimeZ"}, headers=headers)
+        assert project.status_code == 201
+        projects = client.get(
+            f"/v1/workspaces/{workspace_id}/projects", headers=headers
+        ).json()
+        assert len(projects) == 1
+
+
+def test_workspace_isolation_and_auth_required(tmp_path):
+    with _client(tmp_path) as client:
+        first = _register_and_login(client, "first@example.com")
+        second = _register_and_login(client, "second@example.com")
+        workspace = client.post("/v1/workspaces", json={"name": "Private"}, headers=first).json()
+        denied = client.get(f"/v1/workspaces/{workspace['id']}/projects", headers=second)
+        assert denied.status_code == 404
+        assert client.get("/v1/me").status_code == 401
+
+
+def test_forecast_is_persisted_and_scoped_to_workspace(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Workspace"}, headers=headers
+        ).json()
+        project = client.post(f"/v1/workspaces/{workspace['id']}/projects",
+                              json={"name": "Project"}, headers=headers).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert forecast.status_code == 201
+        assert forecast.json()["estimate"]["expected_hours"] == 2
+        assert len(client.get(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            headers=headers,
+        ).json()) == 1
+
+
+def test_duplicate_email_and_bad_password_are_rejected(tmp_path):
+    with _client(tmp_path) as client:
+        _register_and_login(client)
+        duplicate = client.post("/v1/auth/register", json={
+            "email": "one@example.com", "password": "a-very-long-test-password"
+        })
+        assert duplicate.status_code == 409
+        invalid = client.post("/v1/auth/token", json={
+            "email": "one@example.com", "password": "wrong-password"
+        })
+        assert invalid.status_code == 401
+
+
+def test_forecast_cannot_cross_workspace_project_boundary(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace_a = client.post("/v1/workspaces", json={"name": "A"}, headers=headers).json()
+        workspace_b = client.post("/v1/workspaces", json={"name": "B"}, headers=headers).json()
+        project_a = client.post(
+            f"/v1/workspaces/{workspace_a['id']}/projects",
+            json={"name": "Private project"}, headers=headers,
+        ).json()
+        response = client.post(
+            f"/v1/workspaces/{workspace_b['id']}/projects/{project_a['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert response.status_code == 404
+
+
+def test_production_mode_does_not_create_schema_automatically(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'production.db'}", jwt_secret=SECRET,
+                     create_schema=False)
+    with TestClient(app):
+        assert not inspect(app.state.engine).has_table("users")
+
+
+def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    database_url = f"sqlite:///{tmp_path / 'migration.db'}"
+    monkeypatch.setenv("TIMEZ_API_DATABASE_URL", database_url)
+    command.upgrade(Config("alembic.ini"), "head")
+    engine = create_engine(database_url)
+    try:
+        names = inspect(engine).get_table_names()
+        expected = {
+            "users", "workspaces", "workspace_memberships", "workspace_projects",
+            "workspace_forecasts", "workspace_audit_events",
+        }
+        assert expected.issubset(names)
+    finally:
+        engine.dispose()
+
+
+def test_production_requires_postgres_and_strong_jwt_secret(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    with pytest.raises(RuntimeError, match="PostgreSQL"):
+        create_app(f"sqlite:///{tmp_path / 'unsafe.db'}", jwt_secret=SECRET)
+    with pytest.raises(RuntimeError, match="Alembic"):
+        create_app("postgresql+psycopg://timez:unused@localhost/timez",
+                   jwt_secret=SECRET, create_schema=True)
+    with pytest.raises(RuntimeError, match="TIMEZ_JWT_SECRET"):
+        create_app("postgresql+psycopg://timez:unused@localhost/timez",
+                   jwt_secret="too-short")
+
+
+def test_workspace_audit_records_resource_creation(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Audited"}, headers=headers
+        ).json()
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Audit project"}, headers=headers,
+        ).json()
+        forecast = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects/{project['id']}/forecasts",
+            json={"tasks": [{"name": "api", "optimistic_hours": 1,
+                             "likely_hours": 2, "pessimistic_hours": 3}]}, headers=headers,
+        )
+        assert forecast.status_code == 201
+        events = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=headers
+        )
+        assert events.status_code == 200
+        actions = {event["action"] for event in events.json()}
+        assert actions == {"workspace.created", "project.created", "forecast.created"}
+
+
+def test_audit_events_are_not_visible_to_non_members(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "owner@example.com")
+        outsider = _register_and_login(client, "outsider@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Private audit"}, headers=owner
+        ).json()
+        response = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=outsider
+        )
+        assert response.status_code == 404
+
+
+def test_workspace_audit_feed_is_owner_only(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "audit-owner@example.com")
+        member = _register_and_login(client, "audit-member@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Role protected"}, headers=owner
+        ).json()
+        with client.app.state.session_factory() as db:
+            member_id = db.scalar(
+                select(User.id).where(User.email == "audit-member@example.com")
+            )
+            db.add(Membership(
+                workspace_id=workspace["id"], user_id=member_id, role="member"
+            ))
+            db.commit()
+        response = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=member
+        )
+        assert response.status_code == 403
+
+
+def test_tampered_access_token_is_rejected(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client)
+        token = headers["Authorization"].split()[1]
+        parts = token.split(".")
+        parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
+        tampered = {"Authorization": f"Bearer {'.'.join(parts)}"}
+        assert client.get("/v1/me", headers=tampered).status_code == 401

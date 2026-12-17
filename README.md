@@ -44,8 +44,12 @@ python scripts/run_calibration_benchmark.py
 
 See [Plugin setup and security notes](docs/PLUGIN.md).
 
+## Optional hosted API
+
+TimeZ also includes an optional FastAPI service for authenticated users, workspace-scoped projects and forecasts, and a limited workspace audit feed. Install with `python -m pip install -e ".[api]"`. See [Hosted API setup, migrations, endpoints, and production limits](docs/API.md). The hosted API uses a separate database from the local MCP store.
+
 ## Data and maturity
 
 The SQLite schema is versioned and migrates forward automatically. Records are opt-in and stored in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. Exports are portable JSON; imports are transactional and preserve run traces. Active task leases are never restored. Local claims coordinate only agents sharing the same SQLite database on one host; they are not distributed multi-host locks. The calibration report is descriptive and is not ML training. Actuals must be linked to their originating forecast version to enter calibration; legacy unlinked records are deliberately excluded. Synthetic benchmark fixtures test metric behavior, not real-world estimator accuracy. Critical-path forecasts use task effort as a duration proxy, assume unlimited parallel capacity, and do not model staffing or calendars.
 
-No cloud dashboard, team sync, authentication service, automatic agent execution, or production certification is included.
+The optional hosted API adds authentication and workspace-scoped records, but it is a separate preview service—not an extension of the local MCP database. No human-facing dashboard, team invitations, automated agent execution, or production certification is included yet.

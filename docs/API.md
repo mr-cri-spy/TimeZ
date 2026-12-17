@@ -1,0 +1,32 @@
+# Hosted API preview (v0.7)
+
+The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
+
+## Capabilities
+
+- Email/password registration with Argon2id password hashing.
+- Short-lived signed bearer tokens (30 minutes; HS256).
+- Workspace membership checks on every workspace-scoped request.
+- Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
+- Append-only workspace audit events for workspace, project, and forecast creation; the audit feed is owner-only and tenant-scoped.
+- Forecast generation using the existing deterministic PERT estimator.
+- Alembic-managed schema migration and a production Dockerfile.
+
+## Local development
+
+Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, and apply alembic upgrade head before starting the service. Production startup does not create tables automatically.
+
+## Endpoints
+
+- GET /health
+- POST /v1/auth/register
+- POST /v1/auth/token
+- GET /v1/me
+- POST /v1/workspaces and GET /v1/workspaces
+- POST /v1/workspaces/{workspace_id}/projects and GET .../projects
+- GET /v1/workspaces/{workspace_id}/audit-events (workspace owner only)
+- POST /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts and GET .../forecasts
+
+## Important limits before public production
+
+This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (only workspace, project, and forecast creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, request limits, and a WAF/API gateway before exposing it publicly. The existing local MCP store remains single-user and is not tenant-isolated.

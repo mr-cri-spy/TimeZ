@@ -17,4 +17,4 @@ TimeZ skills are advisory workflows, not a security certification. The local MCP
 - Run dependency, secret, static-analysis, and runtime tests appropriate to the project.
 - Record residual risk; a clean scanner result is not proof of security.
 
-The estimation core remains deterministic and does not make network calls. The optional MCP runtime introduces third-party dependencies. No credentials, external telemetry, cloud sync, or hosted API are included.
+The estimation core remains deterministic and does not make network calls. The optional MCP runtime introduces third-party dependencies. The optional hosted API adds Argon2 password hashing, signed bearer tokens, and server-side workspace membership checks. It requires a strong secret and PostgreSQL in production, with schema changes applied through Alembic. It is not yet production-certified; consult docs/API.md for missing controls including MFA, account recovery, token revocation, rate limiting, audit logging, and independent penetration testing.

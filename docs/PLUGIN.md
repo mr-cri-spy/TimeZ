@@ -1,4 +1,4 @@
-# TimeZ Agent Plugin (v0.6)
+# TimeZ Agent Plugin (v0.7)
 
 TimeZ packages portable skills and MCP tools using the Agent Plugins 1.0.0 layout:
 - `plugin.json`: plugin identity and version.
@@ -47,4 +47,4 @@ Forecasts and actuals are separate records. Calibration is descriptive, not mode
 
 ## Limitations
 
-This is a local developer preview, not a hosted service. The MCP process inherits the permissions of the user running the agent. The plugin format does not sandbox that process. Hosts may not support this format or stdio transport. No automatic deployment, telemetry, cloud sync, authentication, team collaboration, or production security certification is included.
+The MCP plugin remains a local developer preview, not a hosted service. The MCP process inherits the permissions of the user running the agent. The plugin format does not sandbox that process. Hosts may not support this format or stdio transport. The optional hosted API is a separate service and database; it adds basic authentication and workspace scoping but is not production-certified. See docs/API.md for its setup and remaining security controls.
