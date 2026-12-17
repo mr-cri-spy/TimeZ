@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, ForeignKeyConstraint, JSON, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, JSON, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -100,6 +100,7 @@ class AuditEvent(Base):
 class Actual(Base):
     __tablename__ = "workspace_actuals"
     __table_args__ = (
+        CheckConstraint("actual_hours >= 0", name="ck_actual_nonnegative_hours"),
         ForeignKeyConstraint(
             ["forecast_id", "project_id", "workspace_id"],
             ["workspace_forecasts.id", "workspace_forecasts.project_id",
