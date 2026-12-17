@@ -578,6 +578,8 @@ def delete_project_history(project_id: str) -> dict[str, int]:
         actuals = con.execute(
             "SELECT COUNT(*) FROM actuals WHERE project_id=?", (project_id,)
         ).fetchone()[0]
+        con.execute("DELETE FROM task_claims WHERE project_id=?", (project_id,))
+        con.execute("DELETE FROM agent_runs WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM actuals WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM forecasts WHERE project_id=?", (project_id,))
         con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
@@ -604,8 +606,19 @@ def retention_preview(project_id: str, older_than_days: int) -> dict[str, Any]:
                )""",
             (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
+        runs = con.execute(
+            """SELECT COUNT(*) FROM agent_runs r
+               WHERE r.project_id=? AND (
+                   julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        ).fetchone()[0]
     return {"project_id": project_id, "cutoff": cutoff,
-            "forecasts_eligible": forecasts, "actuals_eligible": actuals}
+            "forecasts_eligible": forecasts, "actuals_eligible": actuals,
+            "agent_runs_eligible": runs}
 
 
 def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
@@ -628,6 +641,37 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                )""",
             (project_id, cutoff, project_id, cutoff),
         ).fetchone()[0]
+        runs = con.execute(
+            """SELECT COUNT(*) FROM agent_runs r
+               WHERE r.project_id=? AND (
+                   julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        ).fetchone()[0]
+        con.execute(
+            """DELETE FROM task_claims WHERE run_id IN (
+                   SELECT run_id FROM agent_runs r
+                   WHERE r.project_id=? AND (
+                       julianday(r.started_at)<julianday(?) OR r.forecast_id IN (
+                           SELECT id FROM forecasts
+                           WHERE project_id=? AND julianday(created_at)<julianday(?)
+                       )
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        )
+        con.execute(
+            """DELETE FROM agent_runs WHERE project_id=? AND (
+                   julianday(started_at)<julianday(?) OR forecast_id IN (
+                       SELECT id FROM forecasts
+                       WHERE project_id=? AND julianday(created_at)<julianday(?)
+                   )
+               )""",
+            (project_id, cutoff, project_id, cutoff),
+        )
         con.execute(
             """DELETE FROM actuals
                WHERE project_id=? AND (
@@ -672,7 +716,8 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
                 "UPDATE projects SET updated_at=? WHERE project_id=?",
                 (latest, project_id),
             )
-    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+    return {"forecasts_deleted": forecasts, "actuals_deleted": actuals,
+            "agent_runs_deleted": runs}
 
 
 def list_projects() -> list[dict[str, Any]]:
@@ -684,7 +729,9 @@ def list_projects() -> list[dict[str, Any]]:
                    (SELECT COUNT(*) FROM forecasts f
                     WHERE f.project_id=p.project_id) AS forecast_count,
                    (SELECT COUNT(*) FROM actuals a
-                    WHERE a.project_id=p.project_id) AS actual_count
+                    WHERE a.project_id=p.project_id) AS actual_count,
+                   (SELECT COUNT(*) FROM agent_runs r
+                    WHERE r.project_id=p.project_id) AS agent_run_count
             FROM projects p
             ORDER BY p.updated_at DESC, p.project_id
         """).fetchall()
