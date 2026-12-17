@@ -11,7 +11,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Seven-day workspace invites, role changes, member removal, and hashed invite-token storage. Invite tokens are returned once for the owner/admin to deliver through their own channel; email delivery is not configured.
 - Security headers, a 1 MiB Content-Length request limit, and production trusted-host validation.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
-- Append-only workspace audit events for workspace, project, forecast, and actual creation; the audit feed is owner-only and tenant-scoped.
+- Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
 - Forecast-linked actual effort capture and workspace calibration metrics. Calibration uses the latest actual record per forecast/task so corrections do not double-count samples.
 - A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, and the owner audit trail.
@@ -26,10 +26,18 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - GET /health
 - POST /v1/auth/register
 - POST /v1/auth/token
+- POST /v1/auth/refresh
+- POST /v1/auth/logout
 - GET /v1/me
 - POST /v1/workspaces and GET /v1/workspaces
+- POST /v1/workspaces/{workspace_id}/invites and GET .../invites
+- POST /v1/invites/accept
+- GET /v1/workspaces/{workspace_id}/members
+- PATCH /v1/workspaces/{workspace_id}/members/{member_user_id}
+- DELETE /v1/workspaces/{workspace_id}/members/{member_user_id}
+- DELETE /v1/workspaces/{workspace_id}/invites/{invite_id}
 - POST /v1/workspaces/{workspace_id}/projects and GET .../projects
-- GET /v1/workspaces/{workspace_id}/audit-events (workspace owner only)
+- GET /v1/workspaces/{workspace_id}/audit-events (workspace owner/admin only)
 - POST and GET /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts/{forecast_id}/actuals
 - GET /v1/workspaces/{workspace_id}/calibration
 - GET / serves the dashboard when the dashboard assets are present
@@ -39,4 +47,4 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 
 The dashboard is served from the same origin as the API and keeps its access and refresh tokens in sessionStorage. It rotates refresh tokens automatically and revokes the session on logout. This is still a preview browser-session design; a hardened HttpOnly-cookie flow and independent browser security review remain future work.
 
-This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, refresh-token rotation/revocation, login rate limiting, invitation flow, fine-grained role permissions, comprehensive security audit coverage (workspace, project, forecast, and actual creation events are currently recorded), usage quotas, distributed agent coordination, or independent penetration test. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
+This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing, or independent penetration test. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
