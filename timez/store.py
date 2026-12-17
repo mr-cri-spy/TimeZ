@@ -349,3 +349,19 @@ def retention_cleanup(project_id: str, older_than_days: int) -> dict[str, int]:
         if not remaining:
             con.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
     return {"forecasts_deleted": forecasts, "actuals_deleted": actuals}
+
+
+def list_projects() -> list[dict[str, Any]]:
+    """List known local projects and their record counts without exposing notes."""
+    initialize()
+    with _connect() as con:
+        rows = con.execute("""
+            SELECT p.project_id, p.created_at, p.updated_at,
+                   (SELECT COUNT(*) FROM forecasts f
+                    WHERE f.project_id=p.project_id) AS forecast_count,
+                   (SELECT COUNT(*) FROM actuals a
+                    WHERE a.project_id=p.project_id) AS actual_count
+            FROM projects p
+            ORDER BY p.updated_at DESC, p.project_id
+        """).fetchall()
+    return [dict(row) for row in rows]
