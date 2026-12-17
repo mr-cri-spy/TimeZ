@@ -121,8 +121,11 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
     engine = create_engine(database_url)
     try:
         names = inspect(engine).get_table_names()
-        assert {"users", "workspaces", "workspace_memberships",
-                "workspace_projects", "workspace_forecasts", "workspace_audit_events"}.issubset(names)
+        expected = {
+            "users", "workspaces", "workspace_memberships", "workspace_projects",
+            "workspace_forecasts", "workspace_audit_events",
+        }
+        assert expected.issubset(names)
     finally:
         engine.dispose()
 
