@@ -20,6 +20,7 @@ A compatible host must support Agent Plugins 1.0.0 and stdio MCP. Host-specific 
 
 - `list_projects`: discover local project IDs, timestamps, and record counts.
 - `estimate_project`: validate tasks, compute PERT estimates, persist a forecast.
+- `schedule_project`: calculate dependency-aware task windows, slack, and a critical-path forecast.
 - `record_execution_actual`: record observed task effort and optional evidence reference.
 - `compare_forecast_actual`: compare the latest forecast with accumulated actuals.
 - `calibration_report`: report descriptive error metrics from available samples.
@@ -36,7 +37,7 @@ The database uses forward-only schema migrations tracked by SQLite `user_version
 
 Retention is scoped to one project and uses a day-based cutoff. Preview is the default. Deleting records changes later comparisons and calibration summaries. SQLite WAL sidecar files and backups may contain historical data; deleting rows is not a guarantee of forensic erasure. Apply your OS-level backup and retention policy as well.
 
-Forecasts and actuals are separate records. Calibration is descriptive, not model training. Do not put secrets or personal data in project IDs, evidence references, or notes.
+Forecasts and actuals are separate records. Calibration is descriptive, not model training. Critical-path forecasts use effort hours as duration proxies and assume unlimited parallel capacity; they are not staffing-aware delivery-date predictions. Do not put secrets or personal data in project IDs, evidence references, or notes.
 
 ## Limitations
 
