@@ -29,6 +29,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_security_events_user_id", "security_events", ["user_id"])
     op.create_index("ix_security_events_session_id", "security_events", ["session_id"])
+    op.create_index("ix_security_events_created_at", "security_events", ["created_at"])
     op.create_index(
         "ix_security_events_user_created", "security_events", ["user_id", "created_at"]
     )
@@ -40,6 +41,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_security_events_type_created", table_name="security_events")
     op.drop_index("ix_security_events_user_created", table_name="security_events")
+    op.drop_index("ix_security_events_created_at", table_name="security_events")
     op.drop_index("ix_security_events_session_id", table_name="security_events")
     op.drop_index("ix_security_events_user_id", table_name="security_events")
     op.drop_table("security_events")
