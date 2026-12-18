@@ -515,7 +515,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             _revoke_session(db, session, now)
             db.commit()
             raise HTTPException(status_code=401, detail="Invalid refresh token")
-        token_pair, next_refresh = _token_pair(user.id, session.id, _secret(request))
+        token_pair, next_refresh = _token_pair(user.id, session, _secret(request))
         db.add(next_refresh)
         db.commit()
         return token_pair
