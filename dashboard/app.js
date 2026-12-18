@@ -612,7 +612,24 @@ async function loadTeam() {
       const row = createNode("div", "team-row");
       const person = createNode("div", "team-person");
       person.append(createNode("strong", "", invite.email));
-      person.append(createNode("small", "", `${invite.role} · expires ${dateLabel(invite.expires_at)}`));
+      person.append(createNode("small", "", `${invite.role} · email ${invite.delivery_status} · expires ${dateLabel(invite.expires_at)}`));
+      if (state.workspaceRole === "owner" || invite.role !== "admin") {
+        const resend = createNode("button", "secondary", "Resend");
+        resend.type = "button";
+        resend.addEventListener("click", async () => {
+          try {
+            const updated = await api(`/v1/workspaces/${workspaceId}/invites/${invite.id}/resend`,
+              { method: "POST" });
+            state.inviteTokens[workspaceId] = updated;
+            renderInviteToken();
+            await loadTeam();
+            renderInviteToken();
+            await loadAudit();
+            toast(updated.delivery_status === "sent" ? "Invitation email resent" : "New manual invite token created");
+          } catch (error) { toast(error.message); }
+        });
+        row.append(resend);
+      }
       const revoke = createNode("button", "secondary", "Revoke");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
