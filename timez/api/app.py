@@ -749,7 +749,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             WorkspaceInvite.id == invite.id,
             WorkspaceInvite.accepted_at.is_(None),
             WorkspaceInvite.revoked_at.is_(None),
-        ).values(revoked_at=now))
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
         if revoked.rowcount != 1:
             raise HTTPException(status_code=409, detail="Invite is no longer active")
         _audit(db, workspace_id, user.id, "invite.revoked", "invite", invite.id,
