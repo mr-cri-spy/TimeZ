@@ -225,6 +225,9 @@ async function loadWorkspace() {
     state.workspaceRole === "admin" ? "Workspace admin" : "Workspace member";
   $("team-role-label").textContent = state.workspaceRole;
   applyRoleControls();
+  $("member-list").replaceChildren();
+  $("invite-list").replaceChildren();
+  renderInviteToken();
   state.projectId = null;
   state.forecastId = null;
   await loadProjects();
@@ -440,7 +443,8 @@ function applyRoleControls() {
 }
 
 function renderInviteToken() {
-  const token = state.inviteTokens[state.workspaceId];
+  const canManage = ["owner", "admin"].includes(state.workspaceRole);
+  const token = canManage ? state.inviteTokens[state.workspaceId] : null;
   const box = $("invite-result");
   box.replaceChildren();
   box.classList.toggle("hidden", !token);
