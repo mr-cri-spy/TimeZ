@@ -5,7 +5,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 ## Capabilities
 
 - Email/password registration with Argon2id password hashing.
-- Short-lived signed access tokens (15 minutes; HS256), database-backed sessions, 30-day refresh tokens with rotation, and reuse-triggered session revocation.
+- Short-lived signed access tokens (15 minutes; HS256), database-backed sessions, 30-day refresh tokens with rotation, and reuse-triggered session revocation. Each login session has a fixed 30-day absolute lifetime from sign-in; rotation does not extend it, and the returned access/refresh expiry seconds are capped to the remaining session lifetime.
 - Login throttling: five failed attempts per email/IP pair and thirty per IP in a rolling 15-minute window.
 - Workspace membership checks and owner/admin/member authorization on workspace-scoped actions.
 - Seven-day workspace invites, role changes, member removal, and hashed invite-token storage. Invite tokens are returned once for the owner/admin to deliver through their own channel; email delivery is not configured.
