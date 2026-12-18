@@ -129,7 +129,7 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
         expected = {
             "users", "workspaces", "workspace_memberships", "workspace_projects",
             "workspace_forecasts", "workspace_audit_events", "workspace_actuals",
-            "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites",
+            "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites", "security_events",
         }
         assert expected.issubset(names)
     finally:
