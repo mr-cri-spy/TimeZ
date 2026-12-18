@@ -578,6 +578,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if existing_member is not None:
             raise HTTPException(status_code=409, detail="User is already a workspace member")
         now = datetime.now(timezone.utc)
+        db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.email == email,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at <= now,
+        ).values(revoked_at=now))
         active_invite = db.scalar(select(WorkspaceInvite).where(
             WorkspaceInvite.workspace_id == workspace_id,
             WorkspaceInvite.email == email,
@@ -596,7 +603,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.add(invite)
         _audit(db, workspace_id, user.id, "invite.created", "invite", invite.id,
                {"email": email, "role": data.role})
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="An active invite already exists") from None
         return InviteOutput(
             id=invite.id, email=invite.email, role=invite.role,
             expires_at=invite.expires_at, token=raw_token,
