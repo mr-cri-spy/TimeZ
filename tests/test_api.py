@@ -505,6 +505,9 @@ def test_security_headers_and_request_body_limit(tmp_path):
 
 def test_production_requires_allowed_hosts(tmp_path, monkeypatch):
     monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv(
+        "TIMEZ_MFA_ENCRYPTION_KEY", "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+    )
     monkeypatch.delenv("TIMEZ_ALLOWED_HOSTS", raising=False)
     with pytest.raises(RuntimeError, match="TIMEZ_ALLOWED_HOSTS"):
         create_app(
@@ -827,6 +830,9 @@ def test_resend_verification_rotates_one_time_token(tmp_path, monkeypatch):
 
 def test_production_requires_tls_email_delivery(tmp_path, monkeypatch):
     monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv(
+        "TIMEZ_MFA_ENCRYPTION_KEY", "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+    )
     monkeypatch.setenv("TIMEZ_ALLOWED_HOSTS", "timez.example.test,localhost")
     monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
     monkeypatch.setenv("TIMEZ_SMTP_FROM", "no-reply@example.test")
