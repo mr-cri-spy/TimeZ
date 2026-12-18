@@ -838,3 +838,14 @@ def test_production_requires_tls_email_delivery(tmp_path, monkeypatch):
             "postgresql+psycopg://timez:unused@localhost/timez",
             jwt_secret=SECRET, create_schema=False,
         )
+
+
+def test_registration_email_delivery_is_rate_limited(tmp_path):
+    with _client(tmp_path) as client:
+        payload = {"email": "register-limit@example.com", "password": "a-very-long-test-password"}
+        assert client.post("/v1/auth/register", json=payload).status_code == 201
+        assert client.post("/v1/auth/register", json=payload).status_code == 409
+        assert client.post("/v1/auth/register", json=payload).status_code == 409
+        limited = client.post("/v1/auth/register", json=payload)
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "3600"
