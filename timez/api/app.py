@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -31,7 +32,7 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    Project, RefreshToken, User, Workspace, WorkspaceInvite,
+    Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -107,6 +108,21 @@ class InviteOutput(BaseModel):
     role: str
     expires_at: datetime
     token: str | None = None
+
+
+class SessionOutput(BaseModel):
+    id: str
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+    is_current: bool
+
+
+class SecurityEventOutput(BaseModel):
+    id: str
+    event_type: str
+    details: dict
+    created_at: datetime
 
 
 class MemberOutput(BaseModel):
@@ -196,6 +212,10 @@ def _hash_token(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _privacy_hash(value: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _remaining_seconds(deadline: datetime, now: datetime) -> int:
     return max(0, int((_as_utc(deadline) - now).total_seconds()))
 
@@ -283,6 +303,26 @@ def _current_user(
     request.state.session_id = session_id
     return user
 
+def _record_security_event(
+    db: Session,
+    event_type: str,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    subject_hash: str | None = None,
+    ip_hash: str | None = None,
+    details: dict | None = None,
+) -> None:
+    db.add(SecurityEvent(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        session_id=session_id,
+        event_type=event_type,
+        subject_hash=subject_hash,
+        ip_hash=ip_hash,
+        details=details or {},
+    ))
+
+
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
     db.add(AuditEvent(
@@ -362,7 +402,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.10.0", lifespan=lifespan,
+        title="TimeZ API", version="0.11.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
@@ -446,7 +486,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.10.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.11.0"}
 
     @app.get("/ready")
     def readiness():
@@ -463,6 +503,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                     password_hash=password_hasher.hash(data.password))
         db.add(user)
         try:
+            db.flush()
+            _record_security_event(db, "account.registered", user_id=user.id)
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -473,8 +515,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
         email = str(data.email).lower()
         client_ip = request.client.host if request.client else "unknown"
-        subject_hash = _hash_token(email)
-        ip_hash = _hash_token(client_ip)
+        privacy_secret = _secret(request)
+        subject_hash = _privacy_hash(email, privacy_secret)
+        ip_hash = _privacy_hash(client_ip, privacy_secret)
         now = datetime.now(timezone.utc)
         dialect = db.get_bind().dialect.name
         if dialect == "sqlite":
@@ -490,6 +533,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.execute(delete(AuthSession).where(
             AuthSession.expires_at < now - timedelta(days=7)
         ).execution_options(synchronize_session=False))
+        db.execute(delete(SecurityEvent).where(
+            SecurityEvent.created_at < now - timedelta(days=180)
+        ).execution_options(synchronize_session=False))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
@@ -501,6 +547,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             LoginAttempt.created_at >= cutoff,
         )) or 0
         if pair_attempts >= 5 or ip_attempts >= 30:
+            throttled_user_id = db.scalar(select(User.id).where(User.email == email))
+            _record_security_event(
+                db, "login.throttled", user_id=throttled_user_id,
+                subject_hash=subject_hash, ip_hash=ip_hash,
+                details={"reason": "rate_limit"},
+            )
+            db.commit()
             raise HTTPException(
                 status_code=429, detail="Too many login attempts; try again later",
                 headers={"Retry-After": "900"},
@@ -518,6 +571,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         if not valid or user is None:
+            _record_security_event(
+                db, "login.failed", user_id=user.id if user else None,
+                subject_hash=subject_hash, ip_hash=ip_hash,
+                details={"reason": "invalid_credentials"},
+            )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
             ))
@@ -532,6 +590,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             expires_at=now + timedelta(days=30),
         )
         db.add(session)
+        db.flush()
+        _record_security_event(
+            db, "login.succeeded", user_id=user.id, session_id=session.id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"method": "password"},
+        )
         token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
         db.commit()
@@ -548,6 +612,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         session = db.get(AuthSession, record.session_id)
         now = datetime.now(timezone.utc)
         if record.used_at is not None or record.revoked_at is not None:
+            _record_security_event(
+                db, "session.refresh_reuse_detected",
+                user_id=session.user_id if session else None,
+                session_id=session.id if session else None,
+                details={"reason": "used_or_revoked_refresh_token"},
+            )
             if session is not None and session.revoked_at is None:
                 _revoke_session(db, session, now)
                 db.commit()
@@ -556,6 +626,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             session is None or session.revoked_at is not None
             or _as_utc(session.expires_at) <= now or _as_utc(record.expires_at) <= now
         ):
+            _record_security_event(
+                db, "session.refresh_rejected",
+                user_id=session.user_id if session else None,
+                session_id=session.id if session else None,
+                details={"reason": "expired_or_revoked"},
+            )
             if session is not None and session.revoked_at is None:
                 _revoke_session(db, session, now)
                 db.commit()
@@ -565,6 +641,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             RefreshToken.used_at.is_(None), RefreshToken.revoked_at.is_(None),
         ).values(used_at=now))
         if consumed.rowcount != 1:
+            _record_security_event(
+                db, "session.refresh_reuse_detected",
+                user_id=session.user_id, session_id=session.id,
+                details={"reason": "concurrent_refresh"},
+            )
             _revoke_session(db, session, now)
             db.commit()
             raise HTTPException(status_code=401, detail="Refresh token reuse detected")
@@ -575,6 +656,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(status_code=401, detail="Invalid refresh token")
         token_pair, next_refresh = _token_pair(user.id, session, _secret(request))
         db.add(next_refresh)
+        _record_security_event(
+            db, "session.refreshed", user_id=user.id, session_id=session.id,
+        )
         db.commit()
         return token_pair
 
@@ -584,12 +668,100 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         session = db.get(AuthSession, request.state.session_id)
         if session is not None and session.revoked_at is None:
             _revoke_session(db, session, datetime.now(timezone.utc))
+            _record_security_event(
+                db, "session.revoked", user_id=user.id, session_id=session.id,
+                details={"reason": "logout"},
+            )
             db.commit()
         return Response(status_code=204)
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
         return UserOutput(id=user.id, email=user.email)
+
+    @app.get("/v1/me/sessions", response_model=list[SessionOutput])
+    def list_sessions(
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        rows = db.scalars(
+            select(AuthSession)
+            .where(AuthSession.user_id == user.id)
+            .order_by(AuthSession.created_at.desc())
+            .limit(100)
+        ).all()
+        return [
+            SessionOutput(
+                id=row.id,
+                created_at=row.created_at,
+                expires_at=row.expires_at,
+                revoked_at=row.revoked_at,
+                is_current=row.id == request.state.session_id,
+            )
+            for row in rows
+        ]
+
+    @app.delete("/v1/me/sessions/{session_id}", status_code=204)
+    def revoke_session(
+        session_id: str,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        session = db.get(AuthSession, session_id)
+        if session is None or session.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        if session.revoked_at is not None:
+            raise HTTPException(status_code=409, detail="Session is already revoked")
+        _revoke_session(db, session, datetime.now(timezone.utc))
+        _record_security_event(
+            db, "session.revoked", user_id=user.id, session_id=session.id,
+            details={"reason": "user_revoked"},
+        )
+        db.commit()
+        return Response(status_code=204)
+
+    @app.post("/v1/auth/logout-all", status_code=204)
+    def logout_all(
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        sessions = db.scalars(select(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        )).all()
+        now = datetime.now(timezone.utc)
+        for session in sessions:
+            _revoke_session(db, session, now)
+        _record_security_event(
+            db, "sessions.revoked_all", user_id=user.id,
+            details={"session_count": len(sessions)},
+        )
+        db.commit()
+        return Response(status_code=204)
+
+    @app.get("/v1/me/security-events", response_model=list[SecurityEventOutput])
+    def list_security_events(
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        db.execute(delete(SecurityEvent).where(
+            SecurityEvent.created_at < datetime.now(timezone.utc) - timedelta(days=180)
+        ).execution_options(synchronize_session=False))
+        db.commit()
+        rows = db.scalars(
+            select(SecurityEvent)
+            .where(SecurityEvent.user_id == user.id)
+            .order_by(SecurityEvent.created_at.desc())
+            .limit(100)
+        ).all()
+        return [
+            SecurityEventOutput(
+                id=row.id, event_type=row.event_type,
+                details=row.details, created_at=row.created_at,
+            )
+            for row in rows
+        ]
 
     @app.post("/v1/workspaces", response_model=WorkspaceOutput, status_code=201)
     def create_workspace(data: WorkspaceInput, user: Annotated[User, Depends(_current_user)],

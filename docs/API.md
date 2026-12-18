@@ -1,4 +1,4 @@
-# Hosted API and dashboard (v0.10 operational-readiness preview)
+# Hosted API and dashboard (v0.11 security-center preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -12,6 +12,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Security headers, a 1 MiB Content-Length request limit, and production trusted-host validation.
 - Liveness (`/health`) and database readiness (`/ready`) probes.
 - Per-request correlation IDs (`X-Request-ID`) and structured JSON request logs containing route templates, status, and duration without request bodies, query strings, or credentials.
+- Account security center with active/revoked session inventory, per-session revocation, sign-out-all, and recent privacy-preserving security events (registration, login success/failure, throttling, refresh, and revocation). Event history is retained for 180 days; user-facing views omit keyed HMAC identifiers derived from the server secret.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
@@ -31,6 +32,10 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - POST /v1/auth/token
 - POST /v1/auth/refresh
 - POST /v1/auth/logout
+- POST /v1/auth/logout-all
+- GET /v1/me/sessions
+- DELETE /v1/me/sessions/{session_id}
+- GET /v1/me/security-events
 - GET /v1/me
 - POST /v1/workspaces and GET /v1/workspaces
 - POST /v1/workspaces/{workspace_id}/invites and GET .../invites
@@ -56,4 +61,4 @@ See [OPERATIONS.md](OPERATIONS.md) for deployment checks, backup/restore procedu
 
 The dashboard is served from the same origin as the API and keeps its access and refresh tokens in sessionStorage. It rotates refresh tokens automatically and revokes the session on logout. This is still a preview browser-session design; a hardened HttpOnly-cookie flow and independent browser security review remain future work.
 
-This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing, or independent penetration test. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
+This is a foundation, not a production certification. It currently has no email verification, password reset, MFA, invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing beyond the user-visible event subset, or independent penetration test. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from timez.api.app import create_app
-from timez.api.models import Membership, User, WorkspaceInvite
+from timez.api.models import Membership, SecurityEvent, User, WorkspaceInvite
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -130,6 +130,7 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
             "users", "workspaces", "workspace_memberships", "workspace_projects",
             "workspace_forecasts", "workspace_audit_events", "workspace_actuals",
             "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites",
+            "security_events",
         }
         assert expected.issubset(names)
     finally:
@@ -404,6 +405,13 @@ def test_login_rate_limit_is_enforced(tmp_path):
         )
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "900"
+        with client.app.state.session_factory() as db:
+            throttled = db.scalars(
+                select(SecurityEvent).where(SecurityEvent.event_type == "login.throttled")
+            ).all()
+            assert len(throttled) == 1
+            assert throttled[0].user_id is not None
+            assert throttled[0].details == {"reason": "rate_limit"}
 
 
 def test_workspace_invites_and_role_permissions(tmp_path):
@@ -606,3 +614,88 @@ def test_unhandled_api_errors_return_generic_body_and_request_id(tmp_path):
         assert response.json() == {"detail": "Internal server error"}
         assert response.headers["x-request-id"]
         assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_session_center_lists_and_revokes_only_own_sessions(tmp_path):
+    with _client(tmp_path) as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        )
+        first = client.post(
+            "/v1/auth/token",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        second = client.post(
+            "/v1/auth/token",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        first_headers = {"Authorization": f"Bearer {first['access_token']}"}
+        second_headers = {"Authorization": f"Bearer {second['access_token']}"}
+        listed = client.get("/v1/me/sessions", headers=first_headers)
+        assert listed.status_code == 200
+        sessions = listed.json()
+        assert len(sessions) == 2
+        current = next(item for item in sessions if item["is_current"])
+        other = next(item for item in sessions if not item["is_current"])
+        assert current["revoked_at"] is None
+        revoked = client.delete(
+            f"/v1/me/sessions/{other['id']}", headers=first_headers
+        )
+        assert revoked.status_code == 204
+        assert client.get("/v1/me", headers=second_headers).status_code == 401
+        refreshed = client.post(
+            "/v1/auth/refresh", json={"refresh_token": second["refresh_token"]}
+        )
+        assert refreshed.status_code == 401
+        events = client.get("/v1/me/security-events", headers=first_headers)
+        assert events.status_code == 200
+        event_types = {item["event_type"] for item in events.json()}
+        assert {"account.registered", "login.succeeded", "session.revoked"} <= event_types
+        assert all("ip_hash" not in item and "subject_hash" not in item for item in events.json())
+        assert client.post("/v1/auth/logout-all", headers=first_headers).status_code == 204
+        assert client.get("/v1/me", headers=first_headers).status_code == 401
+        with client.app.state.session_factory() as db:
+            assert db.scalar(
+                select(SecurityEvent.id).where(
+                    SecurityEvent.event_type == "sessions.revoked_all"
+                )
+            ) is not None
+
+
+def test_failed_login_is_visible_without_exposing_identifiers(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client, "security-events@example.com")
+        failed = client.post(
+            "/v1/auth/token",
+            json={"email": "security-events@example.com", "password": "wrong-password"},
+        )
+        assert failed.status_code == 401
+        events = client.get("/v1/me/security-events", headers=headers)
+        assert events.status_code == 200
+        failure = next(item for item in events.json() if item["event_type"] == "login.failed")
+        assert failure["details"] == {"reason": "invalid_credentials"}
+        assert "subject_hash" not in failure
+        assert "ip_hash" not in failure
+
+
+def test_session_center_is_user_scoped(tmp_path):
+    with _client(tmp_path) as client:
+        first = _register_and_login(client, "first-security@example.com")
+        second = _register_and_login(client, "second-security@example.com")
+        first_sessions = client.get("/v1/me/sessions", headers=first).json()
+        second_sessions = client.get("/v1/me/sessions", headers=second).json()
+        first_ids = {item["id"] for item in first_sessions}
+        second_ids = {item["id"] for item in second_sessions}
+        assert first_ids.isdisjoint(second_ids)
+        foreign_id = next(iter(second_ids))
+        assert client.delete(
+            f"/v1/me/sessions/{foreign_id}", headers=first
+        ).status_code == 404
+        first_events = client.get("/v1/me/security-events", headers=first).json()
+        second_events = client.get("/v1/me/security-events", headers=second).json()
+        expected_events = {"account.registered", "login.succeeded"}
+        assert {item["event_type"] for item in first_events} == expected_events
+        assert {item["event_type"] for item in second_events} == expected_events
+        assert client.post("/v1/auth/logout-all", headers=first).status_code == 204
+        assert client.get("/v1/me", headers=second).status_code == 200

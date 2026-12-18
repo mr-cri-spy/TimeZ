@@ -41,6 +41,7 @@
         <a class="nav-item" href="#execution"><span>◷</span> Execution</a>
         <a class="nav-item" href="#calibration"><span>⌘</span> Calibration</a>
         <a class="nav-item" href="#team"><span>♙</span> Team</a>
+        <a class="nav-item" href="#security"><span>⌑</span> Security</a>
         <a class="nav-item" href="#audit"><span>☷</span> Audit trail</a>
       </nav>
       <div class="sidebar-bottom"><div class="avatar" id="user-avatar">U</div><div class="user-meta"><strong id="user-email">Signed in</strong><small id="workspace-role">Workspace member</small></div><button id="logout" class="icon-button" title="Sign out">↗</button></div>
@@ -141,6 +142,24 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <section id="security" class="panel security-panel">
+        <div class="panel-heading">
+          <div><p class="eyebrow">ACCOUNT PROTECTION</p><h3>Security center</h3><p class="muted">Review signed-in sessions and recent account security activity.</p></div>
+          <div class="security-actions"><button id="refresh-security" class="secondary">Refresh</button><button id="logout-all" class="danger">Sign out all sessions</button></div>
+        </div>
+        <div class="security-grid">
+          <div class="security-column">
+            <h4>Signed-in sessions</h4>
+            <div id="session-list" class="security-list empty-state">Loading sessions…</div>
+          </div>
+          <div class="security-column">
+            <h4>Recent security activity</h4>
+            <div id="security-event-list" class="security-list empty-state">Loading activity…</div>
+          </div>
+        </div>
+        <p id="security-error" class="error" role="alert"></p>
       </section>
 
       <section id="audit" class="panel audit-panel">
