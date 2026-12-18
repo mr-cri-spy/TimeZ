@@ -940,3 +940,27 @@ def test_browser_session_rejects_cross_site_mutations(tmp_path):
         )
         assert missing_header.status_code == 403
         assert client.get("/v1/me").status_code == 200
+
+
+def test_browser_session_cookies_are_secure_in_production(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'secure-cookies.db'}", jwt_secret=SECRET)
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "secure-browser@example.com", "password": "a-very-long-test-password"},
+        )
+        login = client.post(
+            "/v1/auth/cookie/login",
+            json={
+                "email": "secure-browser@example.com",
+                "password": "a-very-long-test-password",
+            },
+            headers={"Origin": "https://testserver"},
+        )
+        assert login.status_code == 200
+        cookies = login.headers.get_list("set-cookie")
+        assert len(cookies) == 3
+        assert all("secure" in cookie.lower() for cookie in cookies)
+        assert all("samesite=strict" in cookie.lower() for cookie in cookies)
+        assert client.get("/v1/me").status_code == 200
