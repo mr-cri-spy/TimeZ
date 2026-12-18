@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import create_engine, delete, event, func, select, update
+from sqlalchemy import create_engine, delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -418,6 +418,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         subject_hash = _hash_token(email)
         ip_hash = _hash_token(client_ip)
         now = datetime.now(timezone.utc)
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        elif dialect == "postgresql":
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"timez-login-ip:{ip_hash}"},
+            )
         db.execute(delete(LoginAttempt).where(
             LoginAttempt.created_at < now - timedelta(hours=24)
         ))
