@@ -731,6 +731,168 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.commit()
         return token_pair
 
+    @app.post("/v1/auth/verify-email")
+    def verify_email(data: EmailTokenInput, db: Annotated[Session, Depends(_session)]):
+        record = db.scalar(select(EmailActionToken).where(
+            EmailActionToken.token_hash == _hash_token(data.token),
+            EmailActionToken.purpose == "verify_email",
+        ))
+        now = datetime.now(timezone.utc)
+        if (
+            record is None or record.used_at is not None or record.revoked_at is not None
+            or _as_utc(record.expires_at) <= now
+        ):
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
+        user = db.get(User, record.user_id)
+        if user is None:
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
+        record.used_at = now
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        _record_security_event(
+            db, "email.verified", user_id=user.id,
+            details={"method": "email_link"},
+        )
+        db.commit()
+        return {"status": "verified", "email_verified": True}
+
+    @app.post("/v1/auth/resend-verification", status_code=202)
+    def resend_verification(
+        data: EmailAddressInput,
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        allowed = _email_action_allowed(
+            db, "email_verification.requested", subject_hash, ip_hash, now,
+        )
+        user = db.scalar(select(User).where(User.email == email)) if allowed else None
+        raw_token = None
+        user_id = user.id if user and user.email_verified_at is None else None
+        if user_id is not None:
+            raw_token = _issue_email_action_token(
+                db, user_id, "verify_email", timedelta(hours=24),
+            )
+        _record_security_event(
+            db, "email_verification.requested", user_id=user_id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "resend_requested"},
+        )
+        db.commit()
+        if raw_token is not None:
+            try:
+                _send_email(
+                    email,
+                    "Verify your TimeZ email",
+                    "Verify your TimeZ account within 24 hours using this link:\n"
+                    + _email_link(raw_token, "verify_email"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.sent", user_id=user_id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.delivery_failed", user_id=user_id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return {"status": "accepted"}
+
+    @app.post("/v1/auth/forgot-password", status_code=202)
+    def forgot_password(
+        data: EmailAddressInput,
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        allowed = _email_action_allowed(
+            db, "password_reset.requested", subject_hash, ip_hash, now,
+        )
+        user = db.scalar(select(User).where(User.email == email)) if allowed else None
+        raw_token = None
+        user_id = user.id if user else None
+        if user_id is not None:
+            raw_token = _issue_email_action_token(
+                db, user_id, "password_reset", timedelta(minutes=30),
+            )
+        _record_security_event(
+            db, "password_reset.requested", user_id=user_id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "request_received"},
+        )
+        db.commit()
+        if raw_token is not None:
+            try:
+                _send_email(
+                    email,
+                    "Reset your TimeZ password",
+                    "This password reset link expires in 30 minutes:\n"
+                    + _email_link(raw_token, "reset_password"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "password_reset.sent", user_id=user_id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "password_reset.delivery_failed", user_id=user_id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return {"status": "accepted"}
+
+    @app.post("/v1/auth/reset-password", status_code=204)
+    def reset_password(
+        data: PasswordResetInput,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        record = db.scalar(select(EmailActionToken).where(
+            EmailActionToken.token_hash == _hash_token(data.token),
+            EmailActionToken.purpose == "password_reset",
+        ))
+        now = datetime.now(timezone.utc)
+        if (
+            record is None or record.used_at is not None or record.revoked_at is not None
+            or _as_utc(record.expires_at) <= now
+        ):
+            raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+        user = db.get(User, record.user_id)
+        if user is None:
+            raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+        user.password_hash = password_hasher.hash(data.password)
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        record.used_at = now
+        db.execute(update(EmailActionToken).where(
+            EmailActionToken.user_id == user.id,
+            EmailActionToken.id != record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
+        sessions = db.scalars(select(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        )).all()
+        for session in sessions:
+            _revoke_session(db, session, now)
+        _record_security_event(
+            db, "password_reset.completed", user_id=user.id,
+            details={"sessions_revoked": len(sessions)},
+        )
+        db.commit()
+        return Response(status_code=204)
+
     @app.post("/v1/auth/refresh", response_model=TokenOutput)
     def refresh(data: RefreshInput, request: Request,
                 db: Annotated[Session, Depends(_session)]):
