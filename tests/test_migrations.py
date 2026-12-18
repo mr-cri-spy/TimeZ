@@ -22,6 +22,7 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         indexes = {item["name"] for item in inspector.get_indexes("security_events")}
         assert "ix_security_events_user_created" in indexes
         assert "ix_security_events_type_created" in indexes
+        assert "ix_security_events_created_at" in indexes
         with engine.connect() as connection:
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
