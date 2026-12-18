@@ -585,3 +585,19 @@ def test_readiness_returns_503_when_database_is_unavailable(tmp_path, monkeypatc
         assert response.json() == {"detail": "Service is not ready"}
         assert response.headers["x-request-id"]
         assert response.headers["x-frame-options"] == "DENY"
+        assert client.get("/health").status_code == 200
+
+
+def test_unhandled_api_errors_return_generic_body_and_request_id(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'errors.db'}", jwt_secret=SECRET)
+
+    def crash():
+        raise RuntimeError("private database connection details")
+
+    app.add_api_route("/test-crash", crash, methods=["GET"])
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/test-crash")
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        assert response.headers["x-request-id"]
+        assert response.headers["x-content-type-options"] == "nosniff"
