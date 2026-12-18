@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from timez.api.app import create_app
-from timez.api.models import Membership, User, WorkspaceInvite
+from timez.api.models import Membership, SecurityEvent, User, WorkspaceInvite
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -404,6 +404,13 @@ def test_login_rate_limit_is_enforced(tmp_path):
         )
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "900"
+        with client.app.state.session_factory() as db:
+            throttled = db.scalars(
+                select(SecurityEvent).where(SecurityEvent.event_type == "login.throttled")
+            ).all()
+            assert len(throttled) == 1
+            assert throttled[0].user_id is not None
+            assert throttled[0].details == {"reason": "rate_limit"}
 
 
 def test_workspace_invites_and_role_permissions(tmp_path):
@@ -647,6 +654,12 @@ def test_session_center_lists_and_revokes_only_own_sessions(tmp_path):
         assert all("ip_hash" not in item and "subject_hash" not in item for item in events.json())
         assert client.post("/v1/auth/logout-all", headers=first_headers).status_code == 204
         assert client.get("/v1/me", headers=first_headers).status_code == 401
+        with client.app.state.session_factory() as db:
+            assert db.scalar(
+                select(SecurityEvent.id).where(
+                    SecurityEvent.event_type == "sessions.revoked_all"
+                )
+            ) is not None
 
 
 def test_failed_login_is_visible_without_exposing_identifiers(tmp_path):
