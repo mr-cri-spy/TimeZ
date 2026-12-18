@@ -39,20 +39,26 @@ Monitor and alert on sustained readiness failures, elevated 5xx rates, latency r
 
 The application does not schedule or verify database backups. Configure managed PostgreSQL backups or a dedicated backup job, define an RPO/RTO, restrict backup access, encrypt backups at rest and in transit, and test restores regularly.
 
-Example manual custom-format backup (requires PostgreSQL client tools). Use a libpq-compatible `postgresql://` connection URL for the backup/restore variables; the application setting uses SQLAlchemy’s `postgresql+psycopg://` form and should not be passed directly to `pg_dump`:
+Example manual custom-format backup (requires PostgreSQL client tools). Use standard libpq connection environment variables and a protected password file; do not put database passwords in shell arguments or source control:
 
 ```bash
 umask 077
-: "${TIMEZ_PG_DUMP_URL:?Set a libpq-compatible postgresql:// URL in your secret environment}"
+: "${PGHOST:?Set the database host}"
+: "${PGUSER:?Set the database user}"
+: "${PGDATABASE:?Set the database name}"
+: "${PGPASSFILE:?Set the path to a protected .pgpass file}"
+test -f "$PGPASSFILE"
+chmod 600 "$PGPASSFILE"
 BACKUP_FILE="timez-$(date -u +%Y%m%dT%H%M%SZ).dump"
-pg_dump "$TIMEZ_PG_DUMP_URL" --format=custom --no-owner --file="$BACKUP_FILE"
+pg_dump --host="$PGHOST" --port="${PGPORT:-5432}" --username="$PGUSER" \
+  --dbname="$PGDATABASE" --format=custom --no-owner --file="$BACKUP_FILE"
 ```
 
-Restore only into a new or explicitly approved recovery database first. Never run a destructive restore against production as a routine validation step.
+Restore only into a new or explicitly approved recovery database first. Set `PGHOST`, `PGUSER`, and `PGDATABASE` to the isolated recovery target before running the restore. Never run a destructive restore against production as a routine validation step.
 
 ```bash
-: "${TIMEZ_RESTORE_DATABASE_URL:?Set an isolated libpq-compatible postgresql:// recovery URL}"
-pg_restore --no-owner --dbname="$TIMEZ_RESTORE_DATABASE_URL" "$BACKUP_FILE"
+pg_restore --host="$PGHOST" --port="${PGPORT:-5432}" --username="$PGUSER" \
+  --no-owner --dbname="$PGDATABASE" "$BACKUP_FILE"
 ```
 
 After restore, verify the Alembic revision with `alembic current`, call `/ready`, and run tenant-isolation and authentication smoke tests. Record the backup timestamp, source revision, restore duration, and validation outcome. Keep backup retention and deletion aligned with the organization's legal and privacy obligations.
