@@ -14,6 +14,8 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("users", Column("email_verified_at", DateTime(timezone=True), nullable=True))
+    # Grandfather existing accounts; new production registrations must verify.
+    op.execute("UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE email_verified_at IS NULL")
     op.create_table(
         "email_action_tokens",
         Column("id", String(36), primary_key=True),
