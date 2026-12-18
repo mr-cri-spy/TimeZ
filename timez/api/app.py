@@ -454,6 +454,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     ]
     if production and not allowed_hosts:
         raise RuntimeError("Production requires TIMEZ_ALLOWED_HOSTS")
+    public_url = os.getenv("TIMEZ_PUBLIC_URL", "")
+    if production:
+        if not os.getenv("TIMEZ_SMTP_HOST") or not os.getenv("TIMEZ_SMTP_FROM"):
+            raise RuntimeError("Production requires TIMEZ_SMTP_HOST and TIMEZ_SMTP_FROM")
+        if not public_url.startswith("https://"):
+            raise RuntimeError("Production requires TIMEZ_PUBLIC_URL using https://")
+        if os.getenv("TIMEZ_SMTP_USE_SSL") != "1" and os.getenv("TIMEZ_SMTP_STARTTLS", "1") != "1":
+            raise RuntimeError("Production email delivery requires SMTP TLS")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
     sqlite_file = None
