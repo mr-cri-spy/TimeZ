@@ -298,6 +298,8 @@ def _require_same_origin(request: Request) -> None:
         supplied.scheme != expected.scheme
         or supplied.hostname != expected.hostname
         or supplied.port != expected.port
+        or supplied.path not in {"", "/"}
+        or supplied.query or supplied.fragment
         or supplied.username is not None
         or supplied.password is not None
     ):
