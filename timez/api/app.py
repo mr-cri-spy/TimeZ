@@ -669,6 +669,86 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def me(user: Annotated[User, Depends(_current_user)]):
         return UserOutput(id=user.id, email=user.email)
 
+    @app.get("/v1/me/sessions", response_model=list[SessionOutput])
+    def list_sessions(
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        rows = db.scalars(
+            select(AuthSession)
+            .where(AuthSession.user_id == user.id)
+            .order_by(AuthSession.created_at.desc())
+            .limit(100)
+        ).all()
+        return [
+            SessionOutput(
+                id=row.id,
+                created_at=row.created_at,
+                expires_at=row.expires_at,
+                revoked_at=row.revoked_at,
+                is_current=row.id == request.state.session_id,
+            )
+            for row in rows
+        ]
+
+    @app.delete("/v1/me/sessions/{session_id}", status_code=204)
+    def revoke_session(
+        session_id: str,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        session = db.get(AuthSession, session_id)
+        if session is None or session.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        if session.revoked_at is not None:
+            raise HTTPException(status_code=409, detail="Session is already revoked")
+        _revoke_session(db, session, datetime.now(timezone.utc))
+        _record_security_event(
+            db, "session.revoked", user_id=user.id, session_id=session.id,
+            details={"reason": "user_revoked"},
+        )
+        db.commit()
+        return Response(status_code=204)
+
+    @app.post("/v1/auth/logout-all", status_code=204)
+    def logout_all(
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        sessions = db.scalars(select(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        )).all()
+        now = datetime.now(timezone.utc)
+        for session in sessions:
+            _revoke_session(db, session, now)
+        _record_security_event(
+            db, "sessions.revoked_all", user_id=user.id,
+            details={"session_count": len(sessions)},
+        )
+        db.commit()
+        return Response(status_code=204)
+
+    @app.get("/v1/me/security-events", response_model=list[SecurityEventOutput])
+    def list_security_events(
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        rows = db.scalars(
+            select(SecurityEvent)
+            .where(SecurityEvent.user_id == user.id)
+            .order_by(SecurityEvent.created_at.desc())
+            .limit(100)
+        ).all()
+        return [
+            SecurityEventOutput(
+                id=row.id, event_type=row.event_type,
+                details=row.details, created_at=row.created_at,
+            )
+            for row in rows
+        ]
+
     @app.post("/v1/workspaces", response_model=WorkspaceOutput, status_code=201)
     def create_workspace(data: WorkspaceInput, user: Annotated[User, Depends(_current_user)],
                          db: Annotated[Session, Depends(_session)]):
