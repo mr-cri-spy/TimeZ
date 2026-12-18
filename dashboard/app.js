@@ -283,6 +283,7 @@ async function acceptPendingInvite() {
   const token = state.pendingInviteToken;
   if (!token || !state.user) return;
   const authGeneration = state.authGeneration;
+  const existingWorkspaceIds = new Set(state.workspaces.map((workspace) => workspace.id));
   try {
     const accepted = await api("/v1/invites/accept", {
       method: "POST", body: { token },
@@ -305,7 +306,24 @@ async function acceptPendingInvite() {
     if (authGeneration !== state.authGeneration) return;
     if (error.status === 403) {
       toast("This invitation is for a different email. Sign out and sign in with the invited email address.");
-    } else if ([404, 409, 410].includes(error.status)) {
+    } else if (error.status === 409) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+      try {
+        state.workspaces = await api("/v1/workspaces");
+        clearSelect($("workspace-select"), "Choose workspace");
+        state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+        const newlyJoined = state.workspaces.find((workspace) => !existingWorkspaceIds.has(workspace.id));
+        if (newlyJoined) {
+          state.workspaceId = newlyJoined.id;
+          $("workspace-select").value = newlyJoined.id;
+          await loadWorkspace();
+          toast("Workspace invitation accepted in another tab");
+        } else {
+          toast("This invitation was already used or you are already a workspace member.");
+        }
+      } catch { toast("Invitation status could not be refreshed. Reload the dashboard."); }
+    } else if ([404, 410].includes(error.status)) {
       state.pendingInviteToken = null;
       localStorage.removeItem("timez_pending_invite");
       setError("auth-error", error.message);
