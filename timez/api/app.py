@@ -480,6 +480,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             or parsed_public_url.username or parsed_public_url.password
         ):
             raise RuntimeError("Production requires TIMEZ_PUBLIC_URL as an HTTPS origin")
+        public_host = parsed_public_url.hostname or ""
+        host_allowed = any(
+            allowed == public_host
+            or (allowed.startswith("*.") and public_host.endswith(allowed[1:]))
+            for allowed in allowed_hosts
+        )
+        if not host_allowed:
+            raise RuntimeError("TIMEZ_PUBLIC_URL host must be included in TIMEZ_ALLOWED_HOSTS")
         try:
             smtp_port = int(os.getenv("TIMEZ_SMTP_PORT", "587"))
         except ValueError:
