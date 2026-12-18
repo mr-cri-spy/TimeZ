@@ -6,13 +6,17 @@ import json
 import logging
 import os
 import secrets
+import smtplib
+import ssl
 import uuid
 from dataclasses import asdict
+from email.message import EmailMessage
 from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Annotated
+from urllib.parse import quote, urlsplit
 
 import jwt
 from argon2 import PasswordHasher
@@ -32,7 +36,7 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
+    EmailActionToken, Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -93,6 +97,19 @@ class RefreshInput(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=256)
 
 
+class EmailAddressInput(BaseModel):
+    email: EmailStr
+
+
+class EmailTokenInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
+class PasswordResetInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=12, max_length=128)
+
+
 class InviteInput(BaseModel):
     email: EmailStr
     role: str = Field(default="member", pattern="^(admin|member)$")
@@ -140,6 +157,7 @@ class RoleUpdateInput(BaseModel):
 class UserOutput(BaseModel):
     id: str
     email: EmailStr
+    email_verified: bool = False
 
 
 class WorkspaceOutput(BaseModel):
@@ -303,6 +321,94 @@ def _current_user(
     request.state.session_id = session_id
     return user
 
+def _send_email(recipient: str, subject: str, body: str) -> None:
+    host = os.getenv("TIMEZ_SMTP_HOST")
+    sender = os.getenv("TIMEZ_SMTP_FROM")
+    if not host or not sender:
+        raise RuntimeError("Email delivery is not configured")
+    port = int(os.getenv("TIMEZ_SMTP_PORT", "587"))
+    username = os.getenv("TIMEZ_SMTP_USERNAME")
+    password = os.getenv("TIMEZ_SMTP_PASSWORD")
+    use_ssl = os.getenv("TIMEZ_SMTP_USE_SSL") == "1"
+    use_starttls = os.getenv("TIMEZ_SMTP_STARTTLS", "1") == "1"
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(body)
+    context = ssl.create_default_context()
+    if use_ssl:
+        with smtplib.SMTP_SSL(host, port, timeout=10, context=context) as server:
+            if username and password:
+                server.login(username, password)
+            server.send_message(message)
+        return
+    with smtplib.SMTP(host, port, timeout=10) as server:
+        if use_starttls:
+            server.starttls(context=context)
+        if username and password:
+            server.login(username, password)
+        server.send_message(message)
+
+
+def _issue_email_action_token(
+    db: Session, user_id: str, purpose: str, lifetime: timedelta,
+) -> str:
+    now = datetime.now(timezone.utc)
+    db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    db.execute(delete(EmailActionToken).where(
+        EmailActionToken.expires_at < now - timedelta(days=7)
+    ).execution_options(synchronize_session=False))
+    db.execute(update(EmailActionToken).where(
+        EmailActionToken.user_id == user_id,
+        EmailActionToken.purpose == purpose,
+        EmailActionToken.used_at.is_(None),
+        EmailActionToken.revoked_at.is_(None),
+    ).values(revoked_at=now).execution_options(synchronize_session=False))
+    raw = secrets.token_urlsafe(32)
+    db.add(EmailActionToken(
+        id=str(uuid.uuid4()), user_id=user_id, purpose=purpose,
+        token_hash=_hash_token(raw), expires_at=now + lifetime,
+    ))
+    return raw
+
+
+def _email_link(token: str, action: str) -> str:
+    base = os.getenv("TIMEZ_PUBLIC_URL", "").rstrip("/")
+    return f"{base}/#{action}={quote(token, safe='')}"
+
+
+def _email_action_allowed(
+    db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
+) -> bool:
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    elif dialect == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"timez-email-action-ip:{ip_hash}"},
+        )
+    cutoff = now - timedelta(hours=1)
+    pair_count = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.subject_hash == subject_hash,
+        SecurityEvent.ip_hash == ip_hash,
+        SecurityEvent.created_at >= cutoff,
+    )) or 0
+    subject_count = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.subject_hash == subject_hash,
+        SecurityEvent.created_at >= cutoff,
+    )) or 0
+    ip_count = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.ip_hash == ip_hash,
+        SecurityEvent.created_at >= cutoff,
+    )) or 0
+    return pair_count < 3 and subject_count < 5 and ip_count < 30
+
+
 def _record_security_event(
     db: Session,
     event_type: str,
@@ -371,6 +477,39 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     ]
     if production and not allowed_hosts:
         raise RuntimeError("Production requires TIMEZ_ALLOWED_HOSTS")
+    public_url = os.getenv("TIMEZ_PUBLIC_URL", "")
+    if production:
+        if not os.getenv("TIMEZ_SMTP_HOST") or not os.getenv("TIMEZ_SMTP_FROM"):
+            raise RuntimeError("Production requires TIMEZ_SMTP_HOST and TIMEZ_SMTP_FROM")
+        parsed_public_url = urlsplit(public_url)
+        if (
+            parsed_public_url.scheme != "https" or not parsed_public_url.netloc
+            or parsed_public_url.path not in {"", "/"}
+            or parsed_public_url.query or parsed_public_url.fragment
+            or parsed_public_url.username or parsed_public_url.password
+        ):
+            raise RuntimeError("Production requires TIMEZ_PUBLIC_URL as an HTTPS origin")
+        public_host = parsed_public_url.hostname or ""
+        host_allowed = any(
+            allowed == public_host
+            or (allowed.startswith("*.") and public_host.endswith(allowed[1:]))
+            for allowed in allowed_hosts
+        )
+        if not host_allowed:
+            raise RuntimeError("TIMEZ_PUBLIC_URL host must be included in TIMEZ_ALLOWED_HOSTS")
+        try:
+            smtp_port = int(os.getenv("TIMEZ_SMTP_PORT", "587"))
+        except ValueError:
+            raise RuntimeError("TIMEZ_SMTP_PORT must be a valid TCP port") from None
+        if not 1 <= smtp_port <= 65535:
+            raise RuntimeError("TIMEZ_SMTP_PORT must be between 1 and 65535")
+        if bool(os.getenv("TIMEZ_SMTP_USERNAME")) != bool(os.getenv("TIMEZ_SMTP_PASSWORD")):
+            raise RuntimeError("Configure both SMTP username and password, or neither")
+        if (
+            os.getenv("TIMEZ_SMTP_USE_SSL") != "1"
+            and os.getenv("TIMEZ_SMTP_STARTTLS", "1") != "1"
+        ):
+            raise RuntimeError("Production email delivery requires SMTP TLS")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
     sqlite_file = None
@@ -402,7 +541,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.11.0", lifespan=lifespan,
+        title="TimeZ API", version="0.12.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
@@ -486,7 +625,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.11.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.12.0"}
 
     @app.get("/ready")
     def readiness():
@@ -498,18 +637,73 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return {"status": "ready", "service": "timez-api"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
-    def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
-        user = User(id=str(uuid.uuid4()), email=str(data.email).lower(),
-                    password_hash=password_hasher.hash(data.password))
+    def register(
+        data: RegisterInput, request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        production = os.getenv("TIMEZ_ENV") == "production"
+        email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        registration_allowed = _email_action_allowed(
+            db, "account.registration.requested", subject_hash, ip_hash, now,
+        )
+        _record_security_event(
+            db, "account.registration.requested",
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "registration_request"},
+        )
+        db.commit()
+        if not registration_allowed:
+            raise HTTPException(
+                status_code=429, detail="Too many registration attempts; try again later",
+                headers={"Retry-After": "3600"},
+            )
+        user = User(
+            id=str(uuid.uuid4()),
+            email=email,
+            password_hash=password_hasher.hash(data.password),
+            email_verified_at=None if production else datetime.now(timezone.utc),
+        )
+        raw_token = None
         db.add(user)
         try:
             db.flush()
-            _record_security_event(db, "account.registered", user_id=user.id)
+            user_id = user.id
+            _record_security_event(db, "account.registered", user_id=user_id)
+            if production:
+                raw_token = _issue_email_action_token(
+                    db, user_id, "verify_email", timedelta(hours=24)
+                )
             db.commit()
         except IntegrityError:
             db.rollback()
             raise HTTPException(status_code=409, detail="Email already registered") from None
-        return UserOutput(id=user.id, email=user.email)
+        if raw_token is not None:
+            try:
+                _send_email(
+                    email,
+                    "Verify your TimeZ email",
+                    "Verify your TimeZ account within 24 hours using this link:\n"
+                    + _email_link(raw_token, "verify_email"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.sent", user_id=user_id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.delivery_failed", user_id=user_id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return UserOutput(
+            id=user_id, email=email,
+            email_verified=not production,
+        )
 
     @app.post("/v1/auth/token", response_model=TokenOutput)
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
@@ -570,11 +764,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                 valid = password_hasher.verify(user.password_hash, data.password)
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
-        if not valid or user is None:
+        email_verified = user is not None and user.email_verified_at is not None
+        if not valid or user is None or not email_verified:
             _record_security_event(
                 db, "login.failed", user_id=user.id if user else None,
                 subject_hash=subject_hash, ip_hash=ip_hash,
-                details={"reason": "invalid_credentials"},
+                details={
+                    "reason": "email_not_verified" if valid and user else "invalid_credentials"
+                },
             )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
@@ -600,6 +797,197 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.add(refresh_record)
         db.commit()
         return token_pair
+
+    @app.post("/v1/auth/verify-email")
+    def verify_email(data: EmailTokenInput, db: Annotated[Session, Depends(_session)]):
+        record = db.scalar(select(EmailActionToken).where(
+            EmailActionToken.token_hash == _hash_token(data.token),
+            EmailActionToken.purpose == "verify_email",
+        ))
+        now = datetime.now(timezone.utc)
+        if (
+            record is None or record.used_at is not None or record.revoked_at is not None
+            or _as_utc(record.expires_at) <= now
+        ):
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
+        user = db.get(User, record.user_id)
+        if user is None:
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
+        consumed = db.execute(update(EmailActionToken).where(
+            EmailActionToken.id == record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(used_at=now).execution_options(synchronize_session=False))
+        if consumed.rowcount != 1:
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        db.execute(update(EmailActionToken).where(
+            EmailActionToken.user_id == user.id,
+            EmailActionToken.purpose == "verify_email",
+            EmailActionToken.id != record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
+        _record_security_event(
+            db, "email.verified", user_id=user.id,
+            details={"method": "email_link"},
+        )
+        db.commit()
+        return {"status": "verified", "email_verified": True}
+
+    @app.post("/v1/auth/resend-verification", status_code=202)
+    def resend_verification(
+        data: EmailAddressInput,
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        allowed = _email_action_allowed(
+            db, "email_verification.requested", subject_hash, ip_hash, now,
+        )
+        user = db.scalar(select(User).where(User.email == email)) if allowed else None
+        raw_token = None
+        user_id = user.id if user and user.email_verified_at is None else None
+        if user_id is not None:
+            raw_token = _issue_email_action_token(
+                db, user_id, "verify_email", timedelta(hours=24),
+            )
+        _record_security_event(
+            db, "email_verification.requested", user_id=user_id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "resend_requested"},
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return {"status": "accepted"}
+        if raw_token is not None:
+            try:
+                _send_email(
+                    email,
+                    "Verify your TimeZ email",
+                    "Verify your TimeZ account within 24 hours using this link:\n"
+                    + _email_link(raw_token, "verify_email"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.sent", user_id=user_id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.delivery_failed", user_id=user_id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return {"status": "accepted"}
+
+    @app.post("/v1/auth/forgot-password", status_code=202)
+    def forgot_password(
+        data: EmailAddressInput,
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        allowed = _email_action_allowed(
+            db, "password_reset.requested", subject_hash, ip_hash, now,
+        )
+        user = db.scalar(select(User).where(User.email == email)) if allowed else None
+        raw_token = None
+        user_id = user.id if user else None
+        if user_id is not None:
+            raw_token = _issue_email_action_token(
+                db, user_id, "password_reset", timedelta(minutes=30),
+            )
+        _record_security_event(
+            db, "password_reset.requested", user_id=user_id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "request_received"},
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return {"status": "accepted"}
+        if raw_token is not None:
+            try:
+                _send_email(
+                    email,
+                    "Reset your TimeZ password",
+                    "This password reset link expires in 30 minutes:\n"
+                    + _email_link(raw_token, "reset_password"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "password_reset.sent", user_id=user_id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "password_reset.delivery_failed", user_id=user_id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return {"status": "accepted"}
+
+    @app.post("/v1/auth/reset-password", status_code=204)
+    def reset_password(
+        data: PasswordResetInput,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        record = db.scalar(select(EmailActionToken).where(
+            EmailActionToken.token_hash == _hash_token(data.token),
+            EmailActionToken.purpose == "password_reset",
+        ))
+        now = datetime.now(timezone.utc)
+        if (
+            record is None or record.used_at is not None or record.revoked_at is not None
+            or _as_utc(record.expires_at) <= now
+        ):
+            raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+        user = db.get(User, record.user_id)
+        if user is None:
+            raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
+        consumed = db.execute(update(EmailActionToken).where(
+            EmailActionToken.id == record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(used_at=now).execution_options(synchronize_session=False))
+        if consumed.rowcount != 1:
+            raise HTTPException(
+                status_code=400, detail="Password reset link is invalid or expired"
+            )
+        user.password_hash = password_hasher.hash(data.password)
+        if user.email_verified_at is None:
+            user.email_verified_at = now
+        db.execute(update(EmailActionToken).where(
+            EmailActionToken.user_id == user.id,
+            EmailActionToken.id != record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
+        sessions = db.scalars(select(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        )).all()
+        for session in sessions:
+            _revoke_session(db, session, now)
+        _record_security_event(
+            db, "password_reset.completed", user_id=user.id,
+            details={"sessions_revoked": len(sessions)},
+        )
+        db.commit()
+        return Response(status_code=204)
 
     @app.post("/v1/auth/refresh", response_model=TokenOutput)
     def refresh(data: RefreshInput, request: Request,
@@ -677,7 +1065,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
-        return UserOutput(id=user.id, email=user.email)
+        return UserOutput(
+            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,
+        )
 
     @app.get("/v1/me/sessions", response_model=list[SessionOutput])
     def list_sessions(

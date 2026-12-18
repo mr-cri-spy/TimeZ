@@ -19,7 +19,13 @@
         <label>Password<input id="auth-password" type="password" minlength="12" autocomplete="current-password" required></label>
         <button class="primary full" id="auth-submit">Sign in</button>
       </form>
-      <p class="auth-switch"><span id="auth-switch-copy">New to TimeZ?</span> <button id="auth-switch" class="text-button">Create account</button></p>
+      <form id="reset-password-form" class="hidden">
+        <label>New password<input id="reset-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+        <button class="primary full" type="submit">Set new password</button>
+      </form>
+      <p class="auth-switch" id="auth-switch-row"><span id="auth-switch-copy">New to TimeZ?</span> <button id="auth-switch" class="text-button">Create account</button></p>
+      <div class="auth-links" id="auth-links"><button id="auth-forgot" class="text-button">Forgot password?</button><button id="auth-resend" class="text-button">Resend verification email</button></div>
+      <p id="auth-info" class="auth-info" role="status"></p>
       <p id="auth-error" class="error" role="alert"></p>
     </div>
     <div class="auth-aside">
@@ -147,7 +153,7 @@
       <section id="security" class="panel security-panel">
         <div class="panel-heading">
           <div><p class="eyebrow">ACCOUNT PROTECTION</p><h3>Security center</h3><p class="muted">Review signed-in sessions and recent account security activity.</p></div>
-          <div class="security-actions"><button id="refresh-security" class="secondary">Refresh</button><button id="logout-all" class="danger">Sign out all sessions</button></div>
+          <div class="security-actions"><span id="email-verification-status" class="pill subtle">Email status</span><button id="refresh-security" class="secondary">Refresh</button><button id="logout-all" class="danger">Sign out all sessions</button></div>
         </div>
         <div class="security-grid">
           <div class="security-column">
