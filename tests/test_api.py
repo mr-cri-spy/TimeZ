@@ -944,12 +944,12 @@ def test_browser_session_rejects_cross_site_mutations(tmp_path):
 
 def test_browser_session_cookies_are_secure_in_production(tmp_path, monkeypatch):
     app = create_app(f"sqlite:///{tmp_path / 'secure-cookies.db'}", jwt_secret=SECRET)
-    monkeypatch.setenv("TIMEZ_ENV", "production")
     with TestClient(app, base_url="https://testserver") as client:
         client.post(
             "/v1/auth/register",
             json={"email": "secure-browser@example.com", "password": "a-very-long-test-password"},
         )
+        monkeypatch.setenv("TIMEZ_ENV", "production")
         login = client.post(
             "/v1/auth/cookie/login",
             json={
