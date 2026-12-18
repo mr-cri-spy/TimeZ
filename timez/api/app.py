@@ -502,6 +502,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         user = User(id=str(uuid.uuid4()), email=str(data.email).lower(),
                     password_hash=password_hasher.hash(data.password))
         db.add(user)
+        db.flush()
         _record_security_event(db, "account.registered", user_id=user.id)
         try:
             db.commit()
@@ -589,6 +590,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             expires_at=now + timedelta(days=30),
         )
         db.add(session)
+        db.flush()
         _record_security_event(
             db, "login.succeeded", user_id=user.id, session_id=session.id,
             subject_hash=subject_hash, ip_hash=ip_hash,
