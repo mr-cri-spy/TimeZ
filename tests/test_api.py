@@ -1,9 +1,10 @@
 import pytest
+from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from timez.api.app import create_app
-from timez.api.models import Membership, User
+from timez.api.models import Membership, User, WorkspaceInvite
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -125,6 +126,7 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
         expected = {
             "users", "workspaces", "workspace_memberships", "workspace_projects",
             "workspace_forecasts", "workspace_audit_events", "workspace_actuals",
+            "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites",
         }
         assert expected.issubset(names)
     finally:
@@ -343,3 +345,207 @@ def test_calibration_supports_forecast_tasks_with_dependencies(tmp_path):
         )
         assert calibration.status_code == 200
         assert calibration.json()["sample_count"] == 1
+
+
+def test_refresh_rotation_and_reuse_revokes_the_session(tmp_path):
+    with _client(tmp_path) as client:
+        _register_and_login(client)
+        login = client.post(
+            "/v1/auth/token",
+            json={"email": "one@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        rotated = client.post(
+            "/v1/auth/refresh", json={"refresh_token": login["refresh_token"]}
+        )
+        assert rotated.status_code == 200
+        assert rotated.json()["refresh_token"] != login["refresh_token"]
+        reused = client.post(
+            "/v1/auth/refresh", json={"refresh_token": login["refresh_token"]}
+        )
+        assert reused.status_code == 401
+        headers = {"Authorization": f"Bearer {rotated.json()['access_token']}"}
+        assert client.get("/v1/me", headers=headers).status_code == 401
+
+
+def test_logout_revokes_access_and_refresh_tokens(tmp_path):
+    with _client(tmp_path) as client:
+        _register_and_login(client)
+        pair = client.post(
+            "/v1/auth/token",
+            json={"email": "one@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        headers = {"Authorization": f"Bearer {pair['access_token']}"}
+        assert client.post("/v1/auth/logout", headers=headers).status_code == 204
+        assert client.get("/v1/me", headers=headers).status_code == 401
+        assert client.post(
+            "/v1/auth/refresh", json={"refresh_token": pair["refresh_token"]}
+        ).status_code == 401
+
+
+def test_login_rate_limit_is_enforced(tmp_path):
+    with _client(tmp_path) as client:
+        response = client.post(
+            "/v1/auth/register",
+            json={"email": "throttle@example.com", "password": "a-very-long-test-password"},
+        )
+        assert response.status_code == 201
+        for _ in range(5):
+            failed = client.post(
+                "/v1/auth/token",
+                json={"email": "throttle@example.com", "password": "wrong-password"},
+            )
+            assert failed.status_code == 401
+        limited = client.post(
+            "/v1/auth/token",
+            json={"email": "throttle@example.com", "password": "wrong-password"},
+        )
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "900"
+
+
+def test_workspace_invites_and_role_permissions(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "owner@example.com")
+        admin = _register_and_login(client, "admin@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Governed"}, headers=owner
+        ).json()
+        invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "admin@example.com", "role": "admin"}, headers=owner,
+        )
+        assert invite.status_code == 201
+        duplicate_invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "admin@example.com", "role": "member"}, headers=owner,
+        )
+        assert duplicate_invite.status_code == 409
+        listed_invites = client.get(
+            f"/v1/workspaces/{workspace['id']}/invites", headers=owner
+        )
+        assert listed_invites.status_code == 200
+        assert listed_invites.json()[0]["token"] is None
+        listed_members = client.get(
+            f"/v1/workspaces/{workspace['id']}/members", headers=owner
+        )
+        assert listed_members.status_code == 200
+        assert {item["role"] for item in listed_members.json()} == {"owner"}
+        accepted = client.post(
+            "/v1/invites/accept", json={"token": invite.json()["token"]}, headers=admin
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["role"] == "admin"
+        project = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Admin-created"}, headers=admin,
+        )
+        assert project.status_code == 201
+        denied_invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "other@example.com", "role": "admin"}, headers=admin,
+        )
+        assert denied_invite.status_code == 403
+        changed = client.patch(
+            f"/v1/workspaces/{workspace['id']}/members/{accepted.json()['user_id']}",
+            json={"role": "member"}, headers=owner,
+        )
+        assert changed.status_code == 200
+        denied_create = client.post(
+            f"/v1/workspaces/{workspace['id']}/projects",
+            json={"name": "Member-denied"}, headers=admin,
+        )
+        assert denied_create.status_code == 403
+        assert client.delete(
+            f"/v1/workspaces/{workspace['id']}/members/{accepted.json()['user_id']}",
+            headers=owner,
+        ).status_code == 204
+
+
+def test_invite_email_must_match_authenticated_user(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "invite-owner@example.com")
+        other = _register_and_login(client, "other-user@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Invite match"}, headers=owner
+        ).json()
+        invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "intended@example.com", "role": "member"}, headers=owner,
+        ).json()
+        denied = client.post(
+            "/v1/invites/accept", json={"token": invite["token"]}, headers=other
+        )
+        assert denied.status_code == 403
+
+
+def test_security_headers_and_request_body_limit(tmp_path):
+    with _client(tmp_path) as client:
+        health = client.get("/health")
+        assert health.headers["x-content-type-options"] == "nosniff"
+        assert health.headers["x-frame-options"] == "DENY"
+        assert "default-src 'self'" in health.headers["content-security-policy"]
+        oversized = client.post(
+            "/v1/auth/register", content=b"x" * 1_048_577,
+            headers={"Content-Type": "application/json"},
+        )
+        assert oversized.status_code == 413
+
+
+def test_production_requires_allowed_hosts(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.delenv("TIMEZ_ALLOWED_HOSTS", raising=False)
+    with pytest.raises(RuntimeError, match="TIMEZ_ALLOWED_HOSTS"):
+        create_app(
+            "postgresql+psycopg://timez:unused@localhost/timez",
+            jwt_secret=SECRET, create_schema=False,
+        )
+
+
+def test_revoked_invite_cannot_be_accepted(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "revoke-owner@example.com")
+        member = _register_and_login(client, "revoke-member@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Revocation"}, headers=owner
+        ).json()
+        invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "revoke-member@example.com", "role": "member"}, headers=owner,
+        ).json()
+        revoked = client.delete(
+            f"/v1/workspaces/{workspace['id']}/invites/{invite['id']}", headers=owner
+        )
+        assert revoked.status_code == 204
+        accepted = client.post(
+            "/v1/invites/accept", json={"token": invite["token"]}, headers=member
+        )
+        assert accepted.status_code == 409
+        events = client.get(
+            f"/v1/workspaces/{workspace['id']}/audit-events", headers=owner
+        ).json()
+        assert any(event["action"] == "invite.revoked" for event in events)
+
+
+def test_expired_invite_is_revoked_before_reissue(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "expired-owner@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Expired invite"}, headers=owner
+        ).json()
+        first = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "new-member@example.com", "role": "member"}, headers=owner,
+        )
+        assert first.status_code == 201
+        with client.app.state.session_factory() as db:
+            invite = db.get(WorkspaceInvite, first.json()["id"])
+            invite.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+            db.commit()
+        second = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "new-member@example.com", "role": "member"}, headers=owner,
+        )
+        assert second.status_code == 201
+        with client.app.state.session_factory() as db:
+            previous = db.get(WorkspaceInvite, first.json()["id"])
+            assert previous.revoked_at is not None

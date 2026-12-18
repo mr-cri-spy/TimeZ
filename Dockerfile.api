@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TIMEZ_ENV=production \
-    PORT=8000
+    PORT=8000 \
+    TIMEZ_TRUSTED_PROXY_IPS=127.0.0.1
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
@@ -11,7 +12,13 @@ COPY timez ./timez
 COPY migrations ./migrations
 COPY dashboard ./dashboard
 COPY alembic.ini ./alembic.ini
-RUN python -m pip install --no-cache-dir '.[api]'
+RUN python -m pip install --no-cache-dir '.[api]' \
+    && addgroup --system timez \
+    && adduser --system --ingroup timez --home /home/timez timez \
+    && chown -R timez:timez /app /home/timez
 
+USER timez
 EXPOSE 8000
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn timez.api.app:app --host 0.0.0.0 --port $PORT"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen('http://localhost:' + os.getenv('PORT','8000') + '/health',timeout=3)"
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn timez.api.app:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips $TIMEZ_TRUSTED_PROXY_IPS"]

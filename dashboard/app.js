@@ -1,11 +1,17 @@
 const $ = (id) => document.getElementById(id);
 const state = {
   token: sessionStorage.getItem("timez_token"),
+  refreshToken: sessionStorage.getItem("timez_refresh_token"),
+  refreshPromise: null,
+  authGeneration: 0,
+  workspaceGeneration: 0,
+  inviteTokens: {},
   user: null,
   workspaces: [],
   workspaceId: null,
   projects: [],
   projectId: null,
+  workspaceRole: "member",
   forecasts: [],
   forecastId: null,
   draftTasks: [],
@@ -24,17 +30,57 @@ function setError(id, message = "") {
   $(id).textContent = message;
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, allowRefresh = true) {
+  const authGeneration = state.authGeneration;
+  const requestToken = state.token;
   const headers = { Accept: "application/json", ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  if (options.body && typeof options.body !== "string") {
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
+  if (options.body) {
     headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(options.body);
+    if (typeof options.body !== "string") options.body = JSON.stringify(options.body);
   }
   const response = await fetch(path, { ...options, headers });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (response.status === 401 && authGeneration !== state.authGeneration) {
+    const stale = new Error("Authentication changed; retry this action.");
+    stale.status = 401;
+    throw stale;
+  }
+  if (response.status === 401 && allowRefresh && state.refreshToken &&
+      path !== "/v1/auth/token" && path !== "/v1/auth/refresh") {
+    const refreshToken = state.refreshToken;
+    try {
+      if (!state.refreshPromise || state.refreshPromise.generation !== authGeneration) {
+        const promise = (async () => {
+          const refreshed = await fetch("/v1/auth/refresh", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
+          if (!refreshed.ok) throw new Error("Refresh rejected");
+          const pair = await refreshed.json();
+          if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
+            throw new Error("Authentication changed during refresh");
+          }
+          state.token = pair.access_token;
+          state.refreshToken = pair.refresh_token;
+          sessionStorage.setItem("timez_token", state.token);
+          sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+        })();
+        state.refreshPromise = { generation: authGeneration, promise };
+      }
+      const pending = state.refreshPromise;
+      await pending.promise;
+      if (state.authGeneration !== authGeneration) throw new Error("Authentication changed");
+      return api(path, options, false);
+    } catch {
+      if (state.authGeneration === authGeneration) signOut(false, false);
+      throw new Error("Your session expired or changed. Please sign in again.");
+    } finally {
+      if (state.refreshPromise?.generation === authGeneration) state.refreshPromise = null;
+    }
+  }
   if (!response.ok) {
-    if (response.status === 401 && state.token) signOut(false);
+    if (response.status === 401 && state.token && state.authGeneration === authGeneration) signOut(false, false);
     const detail = payload?.detail;
     const error = new Error(
       typeof detail === "string" ? detail : `Request failed (${response.status})`,
@@ -55,12 +101,65 @@ function showAuth() {
   $("auth-screen").classList.remove("hidden");
 }
 
-function signOut(showMessage = true) {
+async function signOut(showMessage = true, revoke = true) {
+  const accessToken = state.token;
+  const refreshToken = state.refreshToken;
+  state.authGeneration += 1;
+  const generation = state.authGeneration;
+  state.refreshPromise = null;
+  let revoked = !revoke || !accessToken;
+  if (revoke && accessToken) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      let response = await fetch("/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal,
+      });
+      if (response.status === 401 && refreshToken) {
+        const refreshed = await fetch("/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          signal: controller.signal,
+        });
+        if (refreshed.ok) {
+          const pair = await refreshed.json();
+          response = await fetch("/v1/auth/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pair.access_token}` },
+            signal: controller.signal,
+          });
+        }
+      }
+      revoked = response.status === 204;
+    } catch {
+      revoked = false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+  if (state.authGeneration !== generation) return false;
+  if (!revoked) {
+    if (showMessage) {
+      toast("Server logout was not confirmed. Your session is still active; retry logout when the connection is restored.");
+    }
+    return false;
+  }
   state.token = null;
-  sessionStorage.removeItem("timez_token");
+  state.refreshToken = null;
+  state.inviteTokens = {};
+  state.workspaceGeneration += 1;
   state.workspaceId = null;
+  state.workspaceRole = "member";
+  sessionStorage.removeItem("timez_token");
+  sessionStorage.removeItem("timez_refresh_token");
   showAuth();
-  if (showMessage) toast("Signed out");
+  if (showMessage) {
+    toast("Signed out; server session revoked.");
+  }
+  return revoked;
 }
 
 function setAuthMode(register) {
@@ -119,16 +218,27 @@ async function loadWorkspaces() {
 
 async function loadWorkspace() {
   state.workspaceId = $("workspace-select").value || state.workspaceId;
+  state.workspaceGeneration += 1;
   const role = state.workspaces.find((workspace) => workspace.id === state.workspaceId)?.role;
-  $("workspace-role").textContent = role === "owner" ? "Workspace owner" : "Workspace member";
+  state.workspaceRole = role || "member";
+  $("workspace-role").textContent = state.workspaceRole === "owner" ? "Workspace owner" :
+    state.workspaceRole === "admin" ? "Workspace admin" : "Workspace member";
+  $("team-role-label").textContent = state.workspaceRole;
+  applyRoleControls();
+  $("member-list").replaceChildren();
+  $("invite-list").replaceChildren();
+  renderInviteToken();
   state.projectId = null;
   state.forecastId = null;
   await loadProjects();
-  await Promise.all([loadCalibration(), loadAudit()]);
+  await Promise.all([loadCalibration(), loadAudit(), loadTeam()]);
 }
 
 async function loadProjects() {
-  state.projects = await api(`/v1/workspaces/${state.workspaceId}/projects`);
+  const workspaceId = state.workspaceId;
+  const generation = state.workspaceGeneration;
+  state.projects = await api(`/v1/workspaces/${workspaceId}/projects`);
+  if (state.workspaceId !== workspaceId || state.workspaceGeneration !== generation) return;
   $("metric-projects").textContent = state.projects.length;
   $("project-count").textContent = state.projects.length;
   const list = $("project-list");
@@ -138,6 +248,7 @@ async function loadProjects() {
   if (!state.projects.length) {
     list.textContent = "Create a project to start forecasting.";
     clearForecasts();
+    applyRoleControls();
     return;
   }
   state.projects.forEach((project) => {
@@ -160,6 +271,7 @@ async function loadProjects() {
   state.projectId = state.projects[0].id;
   forecastProject.value = state.projectId;
   await loadForecasts();
+  applyRoleControls();
 }
 
 function clearForecasts() {
@@ -186,6 +298,7 @@ async function selectProject(projectId) {
   state.projectId = projectId;
   $("forecast-project").value = projectId;
   await loadForecasts();
+  applyRoleControls();
 }
 
 async function loadForecasts() {
@@ -321,10 +434,149 @@ async function loadAudit() {
   }
 }
 
+function applyRoleControls() {
+  const canWrite = ["owner", "admin"].includes(state.workspaceRole);
+  $("project-form").classList.toggle("hidden", !canWrite);
+  $("add-task").disabled = !canWrite;
+  $("save-forecast").disabled = !canWrite || !state.draftTasks.length || !state.projectId;
+  $("save-actual").disabled = !canWrite;
+}
+
+function renderInviteToken() {
+  const canManage = ["owner", "admin"].includes(state.workspaceRole);
+  const token = canManage ? state.inviteTokens[state.workspaceId] : null;
+  const box = $("invite-result");
+  box.replaceChildren();
+  box.classList.toggle("hidden", !token);
+  if (!token) return;
+  box.append(createNode("p", "", "Copy this one-time invite token and share it through your trusted channel. It cannot be retrieved again."));
+  const row = createNode("div", "invite-token-row");
+  const input = document.createElement("input");
+  input.readOnly = true;
+  input.value = token;
+  input.setAttribute("aria-label", "Invite token");
+  const copy = createNode("button", "secondary", "Copy");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(token); toast("Invite token copied"); }
+    catch { input.select(); toast("Select and copy the token"); }
+  });
+  const dismiss = createNode("button", "secondary", "Dismiss");
+  dismiss.type = "button";
+  dismiss.addEventListener("click", () => {
+    delete state.inviteTokens[state.workspaceId];
+    renderInviteToken();
+  });
+  row.append(input, copy, dismiss);
+  box.append(row);
+}
+
+async function loadTeam() {
+  const workspaceId = state.workspaceId;
+  const workspaceGeneration = state.workspaceGeneration;
+  const canManage = ["owner", "admin"].includes(state.workspaceRole);
+  $("invite-form").classList.toggle("hidden", !canManage);
+  renderInviteToken();
+  $("member-list").replaceChildren();
+  $("invite-list").replaceChildren();
+  $("team-error").textContent = "";
+  if (!canManage) {
+    $("member-list").textContent = "Only workspace owners and admins can view team members.";
+    $("invite-list").textContent = "Pending invitations are restricted to workspace owners and admins.";
+    return;
+  }
+  const roleSelect = $("invite-role");
+  clearSelect(roleSelect, "Choose invite role");
+  option(roleSelect, "member", "Member · read-only");
+  if (state.workspaceRole === "owner") option(roleSelect, "admin", "Admin · manage work");
+  roleSelect.value = "member";
+  try {
+    const [members, invites] = await Promise.all([
+      api(`/v1/workspaces/${workspaceId}/members`),
+      api(`/v1/workspaces/${workspaceId}/invites`),
+    ]);
+    if (state.workspaceId !== workspaceId || state.workspaceGeneration !== workspaceGeneration) return;
+    if (!members.length) $("member-list").textContent = "No workspace members found.";
+    members.forEach((member) => {
+      const row = createNode("div", "team-row");
+      const person = createNode("div", "team-person");
+      person.append(createNode("strong", "", member.email));
+      person.append(createNode("small", "", `${member.role} · joined ${dateLabel(member.created_at)}`));
+      row.append(person);
+      if (state.workspaceRole === "owner" && member.role !== "owner") {
+        const select = document.createElement("select");
+        option(select, "member", "Member");
+        option(select, "admin", "Admin");
+        select.value = member.role;
+        select.setAttribute("aria-label", `Role for ${member.email}`);
+        select.addEventListener("change", async () => {
+          try {
+            await api(`/v1/workspaces/${workspaceId}/members/${member.user_id}`, {
+              method: "PATCH", body: { role: select.value },
+            });
+            toast("Member role updated");
+            await loadTeam();
+            await loadAudit();
+          } catch (error) { toast(error.message); }
+        });
+        row.append(select);
+      }
+      const canRemove = member.role === "member" ||
+        (state.workspaceRole === "owner" && member.role === "admin");
+      if (canRemove) {
+        const remove = createNode("button", "secondary", "Remove");
+        remove.type = "button";
+        remove.addEventListener("click", async () => {
+          if (!window.confirm(`Remove ${member.email} from this workspace?`)) return;
+          try {
+            await api(`/v1/workspaces/${workspaceId}/members/${member.user_id}`,
+              { method: "DELETE" });
+            await loadTeam();
+            await loadAudit();
+            toast("Member removed");
+          } catch (error) { toast(error.message); }
+        });
+        row.append(remove);
+      }
+      $("member-list").append(row);
+    });
+    if (!invites.length) $("invite-list").textContent = "No pending invitations.";
+    invites.forEach((invite) => {
+      const row = createNode("div", "team-row");
+      const person = createNode("div", "team-person");
+      person.append(createNode("strong", "", invite.email));
+      person.append(createNode("small", "", `${invite.role} · expires ${dateLabel(invite.expires_at)}`));
+      const revoke = createNode("button", "secondary", "Revoke");
+      revoke.type = "button";
+      revoke.addEventListener("click", async () => {
+        try {
+          await api(`/v1/workspaces/${workspaceId}/invites/${invite.id}`,
+            { method: "DELETE" });
+          await loadTeam();
+          await loadAudit();
+          toast("Invitation revoked");
+        } catch (error) { toast(error.message); }
+      });
+      row.append(person, revoke);
+      $("invite-list").append(row);
+    });
+  } catch (error) {
+    if (state.workspaceId !== workspaceId || state.workspaceGeneration !== workspaceGeneration) return;
+    $("member-list").textContent = error.status === 403
+      ? "Team management is restricted to workspace owners and admins."
+      : "Team information is unavailable."; 
+  }
+}
+
+
+
 async function refreshAll() {
-  if (!state.workspaceId) return;
+  if (!state.workspaceId) {
+    await loadWorkspaces();
+    return;
+  }
   await loadProjects();
-  await Promise.all([loadCalibration(), loadAudit()]);
+  await Promise.all([loadCalibration(), loadAudit(), loadTeam()]);
   toast("Workspace data refreshed");
 }
 
@@ -338,8 +590,12 @@ $("auth-form").addEventListener("submit", async (event) => {
       await api("/v1/auth/register", { method: "POST", body: { email, password } });
     }
     const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
+    state.authGeneration += 1;
+    state.refreshPromise = null;
     state.token = result.access_token;
+    state.refreshToken = result.refresh_token;
     sessionStorage.setItem("timez_token", state.token);
+    sessionStorage.setItem("timez_refresh_token", state.refreshToken);
     await boot();
   } catch (error) {
     setError("auth-error", error.message);
@@ -414,7 +670,7 @@ function renderDraftTasks() {
     list.append(row);
   });
   $("task-total").textContent = `${state.draftTasks.length} task(s)`;
-  $("save-forecast").disabled = !state.draftTasks.length || !state.projectId;
+  $("save-forecast").disabled = !["owner", "admin"].includes(state.workspaceRole) || !state.draftTasks.length || !state.projectId;
 }
 $("save-forecast").addEventListener("click", async () => {
   setError("forecast-error");
@@ -456,6 +712,63 @@ $("save-actual").addEventListener("click", async () => {
     toast("Actual effort recorded");
   } catch (error) { setError("actual-error", error.message); }
 });
+$("invite-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const workspaceId = state.workspaceId;
+  const authGeneration = state.authGeneration;
+  try {
+    const invite = await api(`/v1/workspaces/${workspaceId}/invites`, {
+      method: "POST", body: { email: $("invite-email").value.trim(), role: $("invite-role").value },
+    });
+    if (authGeneration !== state.authGeneration) return;
+    $("invite-email").value = "";
+    state.inviteTokens[workspaceId] = invite.token;
+    if (state.workspaceId === workspaceId) {
+      renderInviteToken();
+      await loadTeam();
+      if (authGeneration !== state.authGeneration) return;
+      renderInviteToken();
+      await loadAudit();
+      toast("Invite created");
+    }
+  } catch (error) {
+    if (authGeneration === state.authGeneration && state.workspaceId === workspaceId) {
+      setError("team-error", error.message);
+    }
+  }
+});
+$("accept-invite-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const authGeneration = state.authGeneration;
+  try {
+    const accepted = await api("/v1/invites/accept", {
+      method: "POST", body: { token: $("accept-invite-token").value.trim() },
+    });
+    if (authGeneration !== state.authGeneration) return;
+    $("accept-invite-token").value = "";
+    toast("Invitation accepted. Loading your workspace…");
+    try {
+      state.workspaces = await api("/v1/workspaces");
+      if (authGeneration !== state.authGeneration) return;
+      clearSelect($("workspace-select"), "Choose workspace");
+      state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+      const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id);
+      if (!joined) {
+        toast("You joined the workspace, but it is not available in the refreshed list. Refresh to retry.");
+        return;
+      }
+      state.workspaceId = joined.id;
+      $("workspace-select").value = joined.id;
+      await loadWorkspace();
+    } catch {
+      if (authGeneration === state.authGeneration) {
+        toast("You joined the workspace. Workspace loading failed; use Refresh to retry.");
+      }
+    }
+  } catch (error) {
+    if (authGeneration === state.authGeneration) setError("team-error", error.message);
+  }
+});
 $("refresh").addEventListener("click", () => refreshAll().catch((error) => toast(error.message)));
 $("refresh-audit").addEventListener("click", () => loadAudit().catch((error) => toast(error.message)));
 document.querySelectorAll(".nav-item").forEach((link) => {
@@ -466,6 +779,7 @@ document.querySelectorAll(".nav-item").forEach((link) => {
 });
 
 async function boot() {
+  const generation = state.authGeneration;
   try {
     const me = await api("/v1/me");
     state.user = me;
@@ -473,9 +787,17 @@ async function boot() {
     $("user-avatar").textContent = me.email.slice(0, 1).toUpperCase();
     showApp();
     await loadWorkspaces();
+    if (generation !== state.authGeneration) return;
   } catch (error) {
-    signOut(false);
-    if (error.message) setError("auth-error", error.message);
+    if (generation !== state.authGeneration) return;
+    if (!state.token || error.status === 401) {
+      if (state.token) signOut(false, false);
+      showAuth();
+      if (error.message) setError("auth-error", error.message);
+    } else {
+      showApp();
+      toast("Signed in, but workspace data could not load. Use Refresh to retry.");
+    }
   }
 }
 

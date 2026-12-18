@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -11,11 +13,13 @@ from typing import Annotated
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import create_engine, event, select
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from sqlalchemy import create_engine, delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -23,12 +27,14 @@ from sqlalchemy.pool import StaticPool
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
-    Actual, AuditEvent, Base, Forecast, Membership, Project, User, Workspace,
+    Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
+    Project, RefreshToken, User, Workspace, WorkspaceInvite,
 )
 
 
 bearer = HTTPBearer(auto_error=False)
 password_hasher = PasswordHasher()
+DUMMY_PASSWORD_HASH = password_hasher.hash(secrets.token_urlsafe(24))
 
 
 class RegisterInput(BaseModel):
@@ -56,10 +62,9 @@ class ForecastTaskInput(BaseModel):
     pessimistic_hours: float = Field(ge=0, allow_inf_nan=False)
     risk: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     uncertainty: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
-    dependencies: list[str] = Field(default_factory=list, max_items=100)
+    dependencies: list[str] = Field(default_factory=list, max_length=100)
 
-    class Config:
-        extra = "forbid"
+    model_config = ConfigDict(extra="forbid")
 
 
 class ForecastInput(BaseModel):
@@ -68,8 +73,43 @@ class ForecastInput(BaseModel):
 
 class TokenOutput(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
     expires_in: int
+    refresh_expires_in: int
+
+
+class RefreshInput(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=256)
+
+
+class InviteInput(BaseModel):
+    email: EmailStr
+    role: str = Field(default="member", pattern="^(admin|member)$")
+
+
+class InviteAcceptInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
+class InviteOutput(BaseModel):
+    id: str
+    email: EmailStr
+    role: str
+    expires_at: datetime
+    token: str | None = None
+
+
+class MemberOutput(BaseModel):
+    workspace_id: str
+    user_id: str
+    email: EmailStr
+    role: str
+    created_at: datetime
+
+
+class RoleUpdateInput(BaseModel):
+    role: str = Field(pattern="^(admin|member)$")
 
 
 class UserOutput(BaseModel):
@@ -139,6 +179,68 @@ def _secret(request: Request) -> str:
     return secret
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _hash_token(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _remaining_seconds(deadline: datetime, now: datetime) -> int:
+    return max(0, int((_as_utc(deadline) - now).total_seconds()))
+
+
+def _issue_access_token(
+    user_id: str, session_id: str, secret: str, session_expires_at: datetime,
+) -> tuple[str, int]:
+    now = datetime.now(timezone.utc)
+    expires = min(now + timedelta(minutes=15), _as_utc(session_expires_at))
+    ttl = _remaining_seconds(expires, now)
+    token = jwt.encode({
+        "sub": user_id, "sid": session_id, "iat": now,
+        "exp": expires, "iss": "timez-api",
+    }, secret, algorithm="HS256")
+    return token, ttl
+
+
+def _new_refresh_token(
+    session_id: str, session_expires_at: datetime,
+) -> tuple[str, RefreshToken, int]:
+    raw = secrets.token_urlsafe(48)
+    now = datetime.now(timezone.utc)
+    expires = min(now + timedelta(days=30), _as_utc(session_expires_at))
+    ttl = _remaining_seconds(expires, now)
+    record = RefreshToken(
+        id=str(uuid.uuid4()), session_id=session_id, token_hash=_hash_token(raw),
+        expires_at=expires,
+    )
+    return raw, record, ttl
+
+
+def _token_pair(
+    user_id: str, session: AuthSession, secret: str,
+) -> tuple[TokenOutput, RefreshToken]:
+    access_token, access_ttl = _issue_access_token(
+        user_id, session.id, secret, session.expires_at
+    )
+    refresh_token, refresh_record, refresh_ttl = _new_refresh_token(
+        session.id, session.expires_at
+    )
+    return TokenOutput(
+        access_token=access_token, refresh_token=refresh_token,
+        expires_in=access_ttl, refresh_expires_in=refresh_ttl,
+    ), refresh_record
+
+
+def _revoke_session(db: Session, session: AuthSession, now: datetime) -> None:
+    session.revoked_at = now
+    db.execute(
+        update(RefreshToken).where(RefreshToken.session_id == session.id)
+        .values(revoked_at=now)
+    )
+
+
 def _current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
@@ -151,18 +253,26 @@ def _current_user(
     try:
         payload = jwt.decode(
             credentials.credentials, _secret(request), algorithms=["HS256"],
-            issuer="timez-api", options={"require": ["exp", "iat", "sub", "iss"]},
+            issuer="timez-api", options={"require": ["exp", "iat", "sub", "sid", "iss"]},
         )
         user_id = payload.get("sub")
-        if not isinstance(user_id, str):
-            raise ValueError("missing subject")
+        session_id = payload.get("sid")
+        if not isinstance(user_id, str) or not isinstance(session_id, str):
+            raise ValueError("missing subject or session")
     except (jwt.InvalidTokenError, ValueError, RuntimeError):
         raise HTTPException(status_code=401, detail="Invalid or expired access token") from None
+    session = db.get(AuthSession, session_id)
+    now = datetime.now(timezone.utc)
+    if (
+        session is None or session.user_id != user_id or session.revoked_at is not None
+        or _as_utc(session.expires_at) <= now
+    ):
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
+    request.state.session_id = session_id
     return user
-
 
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
@@ -177,6 +287,14 @@ def _membership(db: Session, workspace_id: str, user_id: str) -> Membership:
     membership = db.get(Membership, (workspace_id, user_id))
     if membership is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    return membership
+
+
+def _require_roles(db: Session, workspace_id: str, user_id: str,
+                   allowed_roles: set[str]) -> Membership:
+    membership = _membership(db, workspace_id, user_id)
+    if membership.role not in allowed_roles:
+        raise HTTPException(status_code=403, detail="Insufficient workspace role")
     return membership
 
 
@@ -198,6 +316,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raise RuntimeError("Production schema changes must be applied with Alembic")
     if production and (not secret or len(secret) < 32):
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    allowed_hosts = [
+        host.strip() for host in os.getenv("TIMEZ_ALLOWED_HOSTS", "").split(",")
+        if host.strip()
+    ]
+    if production and not allowed_hosts:
+        raise RuntimeError("Production requires TIMEZ_ALLOWED_HOSTS")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
     sqlite_file = None
@@ -228,14 +352,52 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         yield
         engine.dispose()
 
-    app = FastAPI(title="TimeZ API", version="0.8.0", lifespan=lifespan)
+    app = FastAPI(
+        title="TimeZ API", version="0.9.0", lifespan=lifespan,
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
+    if production:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 1_048_576:
+                    return JSONResponse(
+                        status_code=413, content={"detail": "Request body exceeds 1 MiB"}
+                    )
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid content length"})
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        if request.url.path not in {"/docs", "/redoc"}:
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'self'; frame-ancestors 'none'"
+            )
+        if request.url.path.startswith("/v1/"):
+            response.headers["Cache-Control"] = "no-store"
+        if production and os.getenv("TIMEZ_ENABLE_HSTS") == "1":
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        return response
     app.state.session_factory = factory
     app.state.jwt_secret = secret
     app.state.engine = engine
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.8.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.9.0"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
     def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
@@ -251,20 +413,121 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.post("/v1/auth/token", response_model=TokenOutput)
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
-        user = db.scalar(select(User).where(User.email == str(data.email).lower()))
-        valid = False
-        if user is not None:
+        email = str(data.email).lower()
+        client_ip = request.client.host if request.client else "unknown"
+        subject_hash = _hash_token(email)
+        ip_hash = _hash_token(client_ip)
+        now = datetime.now(timezone.utc)
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        elif dialect == "postgresql":
+            db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"timez-login-ip:{ip_hash}"},
+            )
+        db.execute(delete(LoginAttempt).where(
+            LoginAttempt.created_at < now - timedelta(hours=24)
+        ).execution_options(synchronize_session=False))
+        db.execute(delete(AuthSession).where(
+            AuthSession.expires_at < now - timedelta(days=7)
+        ).execution_options(synchronize_session=False))
+        cutoff = now - timedelta(minutes=15)
+        pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
+            LoginAttempt.subject_hash == subject_hash,
+            LoginAttempt.ip_hash == ip_hash,
+            LoginAttempt.created_at >= cutoff,
+        )) or 0
+        ip_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
+            LoginAttempt.ip_hash == ip_hash,
+            LoginAttempt.created_at >= cutoff,
+        )) or 0
+        if pair_attempts >= 5 or ip_attempts >= 30:
+            raise HTTPException(
+                status_code=429, detail="Too many login attempts; try again later",
+                headers={"Retry-After": "900"},
+            )
+        user = db.scalar(select(User).where(User.email == email))
+        if user is None:
+            try:
+                password_hasher.verify(DUMMY_PASSWORD_HASH, data.password)
+            except (VerifyMismatchError, VerificationError, InvalidHashError):
+                pass
+            valid = False
+        else:
             try:
                 valid = password_hasher.verify(user.password_hash, data.password)
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         if not valid or user is None:
+            db.add(LoginAttempt(
+                id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
+            ))
+            db.commit()
             raise HTTPException(status_code=401, detail="Incorrect email or password")
-        secret = _secret(request)
-        expires = datetime.now(timezone.utc) + timedelta(minutes=30)
-        token = jwt.encode({"sub": user.id, "iat": datetime.now(timezone.utc),
-                            "exp": expires, "iss": "timez-api"}, secret, algorithm="HS256")
-        return TokenOutput(access_token=token, expires_in=1800)
+        db.execute(delete(LoginAttempt).where(
+            LoginAttempt.subject_hash == subject_hash,
+            LoginAttempt.ip_hash == ip_hash,
+        ))
+        session = AuthSession(
+            id=str(uuid.uuid4()), user_id=user.id,
+            expires_at=now + timedelta(days=30),
+        )
+        db.add(session)
+        token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
+        db.add(refresh_record)
+        db.commit()
+        return token_pair
+
+    @app.post("/v1/auth/refresh", response_model=TokenOutput)
+    def refresh(data: RefreshInput, request: Request,
+                db: Annotated[Session, Depends(_session)]):
+        record = db.scalar(select(RefreshToken).where(
+            RefreshToken.token_hash == _hash_token(data.refresh_token)
+        ))
+        if record is None:
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        session = db.get(AuthSession, record.session_id)
+        now = datetime.now(timezone.utc)
+        if record.used_at is not None or record.revoked_at is not None:
+            if session is not None and session.revoked_at is None:
+                _revoke_session(db, session, now)
+                db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token reuse detected")
+        if (
+            session is None or session.revoked_at is not None
+            or _as_utc(session.expires_at) <= now or _as_utc(record.expires_at) <= now
+        ):
+            if session is not None and session.revoked_at is None:
+                _revoke_session(db, session, now)
+                db.commit()
+            raise HTTPException(status_code=401, detail="Expired or revoked refresh token")
+        consumed = db.execute(update(RefreshToken).where(
+            RefreshToken.id == record.id,
+            RefreshToken.used_at.is_(None), RefreshToken.revoked_at.is_(None),
+        ).values(used_at=now))
+        if consumed.rowcount != 1:
+            _revoke_session(db, session, now)
+            db.commit()
+            raise HTTPException(status_code=401, detail="Refresh token reuse detected")
+        user = db.get(User, session.user_id)
+        if user is None:
+            _revoke_session(db, session, now)
+            db.commit()
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        token_pair, next_refresh = _token_pair(user.id, session, _secret(request))
+        db.add(next_refresh)
+        db.commit()
+        return token_pair
+
+    @app.post("/v1/auth/logout", status_code=204)
+    def logout(request: Request, user: Annotated[User, Depends(_current_user)],
+               db: Annotated[Session, Depends(_session)]):
+        session = db.get(AuthSession, request.state.session_id)
+        if session is not None and session.revoked_at is None:
+            _revoke_session(db, session, datetime.now(timezone.utc))
+            db.commit()
+        return Response(status_code=204)
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
@@ -294,6 +557,206 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).where(Membership.user_id == user.id)).all()
         return [WorkspaceOutput(id=w.id, name=w.name, role=role) for w, role in rows]
 
+    @app.post("/v1/workspaces/{workspace_id}/invites",
+              response_model=InviteOutput, status_code=201)
+    def create_invite(workspace_id: str, data: InviteInput,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        membership = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        if data.role == "admin" and membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only owners can invite admins")
+        workspace = db.scalar(
+            select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+        )
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        email = str(data.email).lower()
+        existing_member = db.execute(
+            select(Membership).join(User, User.id == Membership.user_id)
+            .where(Membership.workspace_id == workspace_id, User.email == email)
+        ).scalar_one_or_none()
+        if existing_member is not None:
+            raise HTTPException(status_code=409, detail="User is already a workspace member")
+        now = datetime.now(timezone.utc)
+        db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.email == email,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at <= now,
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
+        active_invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.email == email,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ))
+        if active_invite is not None:
+            raise HTTPException(status_code=409, detail="An active invite already exists")
+        raw_token = secrets.token_urlsafe(32)
+        invite = WorkspaceInvite(
+            id=str(uuid.uuid4()), workspace_id=workspace_id, email=email,
+            role=data.role, token_hash=_hash_token(raw_token), invited_by=user.id,
+            expires_at=now + timedelta(days=7),
+        )
+        db.add(invite)
+        _audit(db, workspace_id, user.id, "invite.created", "invite", invite.id,
+               {"email": email, "role": data.role})
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="An active invite already exists") from None
+        return InviteOutput(
+            id=invite.id, email=invite.email, role=invite.role,
+            expires_at=invite.expires_at, token=raw_token,
+        )
+
+    @app.get("/v1/workspaces/{workspace_id}/members",
+             response_model=list[MemberOutput])
+    def list_members(workspace_id: str,
+                     user: Annotated[User, Depends(_current_user)],
+                     db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        rows = db.execute(
+            select(Membership, User).join(User, User.id == Membership.user_id)
+            .where(Membership.workspace_id == workspace_id).order_by(User.email)
+        ).all()
+        return [MemberOutput(
+            workspace_id=workspace_id, user_id=member.user_id, email=person.email, role=member.role,
+            created_at=member.created_at,
+        ) for member, person in rows]
+
+    @app.get("/v1/workspaces/{workspace_id}/invites",
+             response_model=list[InviteOutput])
+    def list_invites(workspace_id: str,
+                     user: Annotated[User, Depends(_current_user)],
+                     db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        rows = db.scalars(select(WorkspaceInvite).where(
+            WorkspaceInvite.workspace_id == workspace_id,
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.expires_at > datetime.now(timezone.utc),
+        ).order_by(WorkspaceInvite.created_at.desc())).all()
+        return [InviteOutput(
+            id=row.id, email=row.email, role=row.role, expires_at=row.expires_at,
+        ) for row in rows]
+
+    @app.post("/v1/invites/accept", response_model=MemberOutput)
+    def accept_invite(data: InviteAcceptInput,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.token_hash == _hash_token(data.token)
+        ))
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        now = datetime.now(timezone.utc)
+        if invite.revoked_at is not None or invite.accepted_at is not None:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        if _as_utc(invite.expires_at) <= now:
+            raise HTTPException(status_code=410, detail="Invite has expired")
+        if invite.email != user.email:
+            raise HTTPException(
+                status_code=403, detail="Invite email does not match signed-in user"
+            )
+        if db.get(Membership, (invite.workspace_id, user.id)) is not None:
+            raise HTTPException(status_code=409, detail="User is already a workspace member")
+        claimed = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ).values(accepted_at=now).execution_options(synchronize_session=False))
+        if claimed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        membership = Membership(
+            workspace_id=invite.workspace_id, user_id=user.id, role=invite.role,
+        )
+        db.add(membership)
+        _audit(db, invite.workspace_id, user.id, "invite.accepted", "invite", invite.id,
+               {"role": invite.role})
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Invite was already accepted") from None
+        return MemberOutput(
+            workspace_id=invite.workspace_id, user_id=user.id,
+            email=user.email, role=membership.role,
+            created_at=membership.created_at,
+        )
+
+    @app.patch("/v1/workspaces/{workspace_id}/members/{member_user_id}",
+               response_model=MemberOutput)
+    def change_member_role(workspace_id: str, member_user_id: str, data: RoleUpdateInput,
+                           user: Annotated[User, Depends(_current_user)],
+                           db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner"})
+        membership = db.get(Membership, (workspace_id, member_user_id))
+        if membership is None:
+            raise HTTPException(status_code=404, detail="Workspace member not found")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None or workspace.owner_user_id == member_user_id:
+            raise HTTPException(status_code=409, detail="Workspace owner role cannot be changed")
+        previous_role = membership.role
+        membership.role = data.role
+        _audit(db, workspace_id, user.id, "member.role_changed", "membership", member_user_id,
+               {"from": previous_role, "to": data.role})
+        db.commit()
+        person = db.get(User, member_user_id)
+        return MemberOutput(
+            workspace_id=workspace_id, user_id=member_user_id,
+            email=person.email, role=membership.role,
+            created_at=membership.created_at,
+        )
+
+    @app.delete("/v1/workspaces/{workspace_id}/members/{member_user_id}", status_code=204)
+    def remove_member(workspace_id: str, member_user_id: str,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        actor = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        membership = db.get(Membership, (workspace_id, member_user_id))
+        if membership is None:
+            raise HTTPException(status_code=404, detail="Workspace member not found")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None or workspace.owner_user_id == member_user_id:
+            raise HTTPException(status_code=409, detail="Workspace owner cannot be removed")
+        if actor.role == "admin" and membership.role != "member":
+            raise HTTPException(status_code=403, detail="Admins can remove members only")
+        _audit(db, workspace_id, user.id, "member.removed", "membership", member_user_id,
+               {"role": membership.role})
+        db.delete(membership)
+        db.commit()
+        return Response(status_code=204)
+
+    @app.delete("/v1/workspaces/{workspace_id}/invites/{invite_id}", status_code=204)
+    def revoke_invite(workspace_id: str, invite_id: str,
+                      user: Annotated[User, Depends(_current_user)],
+                      db: Annotated[Session, Depends(_session)]):
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite_id, WorkspaceInvite.workspace_id == workspace_id
+        ))
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        if invite.accepted_at is not None or invite.revoked_at is not None:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        now = datetime.now(timezone.utc)
+        revoked = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
+        if revoked.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        _audit(db, workspace_id, user.id, "invite.revoked", "invite", invite.id,
+               {"email": invite.email})
+        db.commit()
+        return Response(status_code=204)
+
     @app.post(
         "/v1/workspaces/{workspace_id}/projects",
         response_model=ProjectOutput, status_code=201,
@@ -301,7 +764,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def create_project(workspace_id: str, data: ProjectInput,
                        user: Annotated[User, Depends(_current_user)],
                        db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         name = data.name.strip()
         if not name:
             raise HTTPException(status_code=422, detail="Project name must not be empty")
@@ -342,8 +805,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                           user: Annotated[User, Depends(_current_user)],
                           db: Annotated[Session, Depends(_session)]):
         membership = _membership(db, workspace_id, user.id)
-        if membership.role != "owner":
-            raise HTTPException(status_code=403, detail="Workspace owner role required")
+        if membership.role not in {"owner", "admin"}:
+            raise HTTPException(status_code=403, detail="Workspace admin role required")
         rows = db.scalars(
             select(AuditEvent).where(AuditEvent.workspace_id == workspace_id)
             .order_by(AuditEvent.created_at.desc()).limit(100)
@@ -359,14 +822,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def create_forecast(workspace_id: str, project_id: str, data: ForecastInput,
                         user: Annotated[User, Depends(_current_user)],
                         db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         project = db.scalar(select(Project).where(
             Project.id == project_id, Project.workspace_id == workspace_id
         ))
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
         try:
-            task_data = [item.dict() for item in data.tasks]
+            task_data = [item.model_dump() for item in data.tasks]
             for item in task_data:
                 item["name"] = item["name"].strip()
                 if not item["name"]:
@@ -396,7 +859,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                       data: ActualInput,
                       user: Annotated[User, Depends(_current_user)],
                       db: Annotated[Session, Depends(_session)]):
-        _membership(db, workspace_id, user.id)
+        _require_roles(db, workspace_id, user.id, {"owner", "admin"})
         forecast = db.scalar(select(Forecast).where(
             Forecast.id == forecast_id, Forecast.project_id == project_id,
             Forecast.workspace_id == workspace_id,
