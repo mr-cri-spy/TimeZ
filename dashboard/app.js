@@ -579,6 +579,8 @@ async function loadTeam() {
 
 async function loadSecurity() {
   const authGeneration = state.authGeneration;
+  $("email-verification-status").textContent = state.user?.email_verified
+    ? "Email verified" : "Email unverified";
   $("session-list").replaceChildren();
   $("security-event-list").replaceChildren();
   $("security-error").textContent = "";
