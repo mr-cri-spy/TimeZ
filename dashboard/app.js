@@ -965,9 +965,9 @@ async function boot() {
 }
 
 setAuthMode(false);
-handleAuthLink();
-renderDraftTasks();
 const initialAuthParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
 const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.has("reset_password");
+handleAuthLink();
+renderDraftTasks();
 if (state.token && !hasAuthLink) boot();
 else showAuth();
