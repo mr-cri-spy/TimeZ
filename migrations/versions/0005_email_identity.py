@@ -4,7 +4,7 @@ Revision ID: 0005_email_identity
 Revises: 0004_security_center
 """
 from alembic import op
-from sqlalchemy import Column, DateTime, ForeignKey, String, text
+from sqlalchemy import Column, DateTime, ForeignKey, String
 
 revision = "0005_email_identity"
 down_revision = "0004_security_center"
