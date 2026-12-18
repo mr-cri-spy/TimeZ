@@ -477,6 +477,29 @@ def _email_link(token: str, action: str) -> str:
     return f"{base}/#{action}={quote(token, safe='')}"
 
 
+def _deliver_workspace_invite_email(
+    invite: WorkspaceInvite, workspace: Workspace, inviter: User, raw_token: str,
+) -> bool:
+    link = _email_link(raw_token, "accept_invite")
+    body = (
+        f"{inviter.email} invited you to join the TimeZ workspace "
+        f"\"{workspace.name}\" as {invite.role}.\n\n"
+        f"Accept the invitation: {link}\n\n"
+        "Sign in or create an account using the invited email address. "
+        "The invitation expires in seven days and can only be used once."
+    )
+    try:
+        _send_email(
+            invite.email, f"Invitation to join {workspace.name} on TimeZ", body,
+        )
+    except Exception as exc:
+        logger.warning(
+            "workspace invite email delivery failed (%s)", type(exc).__name__,
+        )
+        return False
+    return True
+
+
 def _email_action_allowed(
     db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
 ) -> bool:
