@@ -1157,7 +1157,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.post("/v1/auth/cookie/logout", status_code=204)
     def browser_logout(
-        request: Request, response: Response,
+        request: Request,
         db: Annotated[Session, Depends(_session)],
     ):
         _require_cookie_csrf(request)
@@ -1186,8 +1186,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                 details={"reason": "browser_logout"},
             )
         db.commit()
+        response = Response(status_code=204)
         _clear_browser_session_cookies(response)
-        return Response(status_code=204, headers=response.headers)
+        return response
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
