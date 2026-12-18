@@ -1033,10 +1033,15 @@ $("accept-invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const authGeneration = state.authGeneration;
   try {
+    const submittedToken = $("accept-invite-token").value.trim();
     const accepted = await api("/v1/invites/accept", {
-      method: "POST", body: { token: $("accept-invite-token").value.trim() },
+      method: "POST", body: { token: submittedToken },
     });
     if (authGeneration !== state.authGeneration) return;
+    if (state.pendingInviteToken === submittedToken) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+    }
     $("accept-invite-token").value = "";
     toast("Invitation accepted. Loading your workspace…");
     try {
