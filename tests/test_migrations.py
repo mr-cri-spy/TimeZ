@@ -22,6 +22,14 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         assert "email_action_tokens" in inspector.get_table_names()
         assert "mfa_challenges" in inspector.get_table_names()
         assert "mfa_recovery_codes" in inspector.get_table_names()
+        challenge_indexes = {
+            item["name"] for item in inspector.get_indexes("mfa_challenges")
+        }
+        recovery_indexes = {
+            item["name"] for item in inspector.get_indexes("mfa_recovery_codes")
+        }
+        assert "ix_mfa_challenges_user_expiry" in challenge_indexes
+        assert "ix_mfa_recovery_codes_user_used" in recovery_indexes
         user_columns = {item["name"] for item in inspector.get_columns("users")}
         assert "email_verified_at" in user_columns
         assert "totp_secret_encrypted" in user_columns
