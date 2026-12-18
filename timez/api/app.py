@@ -846,7 +846,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.12.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.14.0"}
 
     @app.get("/ready")
     def readiness():
