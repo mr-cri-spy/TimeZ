@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import jwt
 from argon2 import PasswordHasher
@@ -472,9 +472,26 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     if production:
         if not os.getenv("TIMEZ_SMTP_HOST") or not os.getenv("TIMEZ_SMTP_FROM"):
             raise RuntimeError("Production requires TIMEZ_SMTP_HOST and TIMEZ_SMTP_FROM")
-        if not public_url.startswith("https://"):
-            raise RuntimeError("Production requires TIMEZ_PUBLIC_URL using https://")
-        if os.getenv("TIMEZ_SMTP_USE_SSL") != "1" and os.getenv("TIMEZ_SMTP_STARTTLS", "1") != "1":
+        parsed_public_url = urlsplit(public_url)
+        if (
+            parsed_public_url.scheme != "https" or not parsed_public_url.netloc
+            or parsed_public_url.path not in {"", "/"}
+            or parsed_public_url.query or parsed_public_url.fragment
+            or parsed_public_url.username or parsed_public_url.password
+        ):
+            raise RuntimeError("Production requires TIMEZ_PUBLIC_URL as an HTTPS origin")
+        try:
+            smtp_port = int(os.getenv("TIMEZ_SMTP_PORT", "587"))
+        except ValueError:
+            raise RuntimeError("TIMEZ_SMTP_PORT must be a valid TCP port") from None
+        if not 1 <= smtp_port <= 65535:
+            raise RuntimeError("TIMEZ_SMTP_PORT must be between 1 and 65535")
+        if bool(os.getenv("TIMEZ_SMTP_USERNAME")) != bool(os.getenv("TIMEZ_SMTP_PASSWORD")):
+            raise RuntimeError("Configure both SMTP username and password, or neither")
+        if (
+            os.getenv("TIMEZ_SMTP_USE_SSL") != "1"
+            and os.getenv("TIMEZ_SMTP_STARTTLS", "1") != "1"
+        ):
             raise RuntimeError("Production email delivery requires SMTP TLS")
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
