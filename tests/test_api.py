@@ -914,6 +914,12 @@ def test_browser_login_rejects_cross_origin_requests(tmp_path):
             headers={"Origin": "https://attacker.example"},
         )
         assert response.status_code == 403
+        malformed = client.post(
+            "/v1/auth/cookie/login",
+            json={"email": "origin@example.com", "password": "a-very-long-test-password"},
+            headers={"Origin": "http://testserver:invalid"},
+        )
+        assert malformed.status_code == 403
         assert client.cookies.get("timez_access") is None
 
 
