@@ -6,6 +6,7 @@ const state = {
   authGeneration: 0,
   workspaceGeneration: 0,
   inviteTokens: {},
+  pendingInviteToken: sessionStorage.getItem("timez_pending_invite"),
   user: null,
   workspaces: [],
   workspaceId: null,
@@ -505,31 +506,36 @@ function applyRoleControls() {
 
 function renderInviteToken() {
   const canManage = ["owner", "admin"].includes(state.workspaceRole);
-  const token = canManage ? state.inviteTokens[state.workspaceId] : null;
+  const invite = canManage ? state.inviteTokens[state.workspaceId] : null;
   const box = $("invite-result");
   box.replaceChildren();
-  box.classList.toggle("hidden", !token);
-  if (!token) return;
-  box.append(createNode("p", "", "Copy this one-time invite token and share it through your trusted channel. It cannot be retrieved again."));
-  const row = createNode("div", "invite-token-row");
-  const input = document.createElement("input");
-  input.readOnly = true;
-  input.value = token;
-  input.setAttribute("aria-label", "Invite token");
-  const copy = createNode("button", "secondary", "Copy");
-  copy.type = "button";
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(token); toast("Invite token copied"); }
-    catch { input.select(); toast("Select and copy the token"); }
-  });
+  box.classList.toggle("hidden", !invite);
+  if (!invite) return;
+  if (invite.delivery_status === "sent" || !invite.token) {
+    box.append(createNode("p", "", `Invitation email sent to ${invite.email}. The raw invitation token is not exposed after successful delivery.`));
+  } else {
+    box.append(createNode("p", "", "Email delivery was unavailable. Copy this one-time invitation token and share it through a trusted channel."));
+    const row = createNode("div", "invite-token-row");
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = invite.token;
+    input.setAttribute("aria-label", "Invite token");
+    const copy = createNode("button", "secondary", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(invite.token); toast("Invite token copied"); }
+      catch { input.select(); toast("Select and copy the token"); }
+    });
+    row.append(input, copy);
+    box.append(row);
+  }
   const dismiss = createNode("button", "secondary", "Dismiss");
   dismiss.type = "button";
   dismiss.addEventListener("click", () => {
     delete state.inviteTokens[state.workspaceId];
     renderInviteToken();
   });
-  row.append(input, copy, dismiss);
-  box.append(row);
+  box.append(dismiss);
 }
 
 async function loadTeam() {
