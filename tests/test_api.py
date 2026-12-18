@@ -752,6 +752,10 @@ def test_production_email_verification_and_password_recovery(tmp_path, monkeypat
             json={"token": reset_token, "password": "a-new-long-test-password"},
         )
         assert reset.status_code == 204
+        assert client.post(
+            "/v1/auth/reset-password",
+            json={"token": reset_token, "password": "another-new-long-password"},
+        ).status_code == 400
         old_headers = {"Authorization": f"Bearer {old_pair['access_token']}"}
         assert client.get("/v1/me", headers=old_headers).status_code == 401
         assert client.post(
@@ -795,3 +799,27 @@ def test_email_recovery_responses_do_not_disclose_account_existence(tmp_path, mo
         assert existing_response.status_code == unknown_response.status_code == 202
         assert existing_response.json() == unknown_response.json() == {"status": "accepted"}
         assert len(sent) == 2
+
+
+def test_resend_verification_rotates_one_time_token(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'resend-verification.db'}", jwt_secret=SECRET)
+    sent = []
+    monkeypatch.setattr(api_module, "_send_email", lambda *args: sent.append(args))
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv("TIMEZ_PUBLIC_URL", "https://timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_FROM", "TimeZ <no-reply@example.test>")
+    with TestClient(app) as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "resend@example.com", "password": "a-very-long-test-password"},
+        )
+        first = sent[-1][2].rsplit("#verify_email=", 1)[1].strip()
+        response = client.post(
+            "/v1/auth/resend-verification", json={"email": "resend@example.com"}
+        )
+        assert response.status_code == 202
+        second = sent[-1][2].rsplit("#verify_email=", 1)[1].strip()
+        assert first != second
+        assert client.post("/v1/auth/verify-email", json={"token": first}).status_code == 400
+        assert client.post("/v1/auth/verify-email", json={"token": second}).status_code == 200
