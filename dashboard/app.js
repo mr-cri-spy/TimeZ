@@ -565,6 +565,19 @@ function renderInviteToken() {
     });
     row.append(input, copy);
     box.append(row);
+    const linkRow = createNode("div", "invite-token-row");
+    const linkInput = document.createElement("input");
+    linkInput.readOnly = true;
+    linkInput.value = `${window.location.origin}${window.location.pathname}${window.location.search}#accept_invite=${encodeURIComponent(invite.token)}`;
+    linkInput.setAttribute("aria-label", "Shareable invitation link");
+    const copyLink = createNode("button", "secondary", "Copy link");
+    copyLink.type = "button";
+    copyLink.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(linkInput.value); toast("Invitation link copied"); }
+      catch { linkInput.select(); toast("Select and copy the invitation link"); }
+    });
+    linkRow.append(linkInput, copyLink);
+    box.append(linkRow);
   }
   const dismiss = createNode("button", "secondary", "Dismiss");
   dismiss.type = "button";
