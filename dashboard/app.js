@@ -1199,7 +1199,7 @@ renderDraftTasks();
 if ((state.token || readCookie("timez_csrf")) && !hasAuthLink) boot();
 else {
   showAuth();
-  if (state.pendingInviteToken) {
+  if (state.pendingInviteToken && !hasAuthLink) {
     $("auth-info").textContent = "You have a pending workspace invitation. Sign in or create an account using the invited email address.";
   }
 }
