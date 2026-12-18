@@ -589,18 +589,52 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return {"status": "ready", "service": "timez-api"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
-    def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
-        user = User(id=str(uuid.uuid4()), email=str(data.email).lower(),
-                    password_hash=password_hasher.hash(data.password))
+    def register(
+        data: RegisterInput, request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        production = os.getenv("TIMEZ_ENV") == "production"
+        user = User(
+            id=str(uuid.uuid4()),
+            email=str(data.email).lower(),
+            password_hash=password_hasher.hash(data.password),
+            email_verified_at=None if production else datetime.now(timezone.utc),
+        )
+        raw_token = None
         db.add(user)
         try:
             db.flush()
             _record_security_event(db, "account.registered", user_id=user.id)
+            if production:
+                raw_token = _issue_email_action_token(
+                    db, user.id, "verify_email", timedelta(hours=24)
+                )
             db.commit()
         except IntegrityError:
             db.rollback()
             raise HTTPException(status_code=409, detail="Email already registered") from None
-        return UserOutput(id=user.id, email=user.email)
+        if raw_token is not None:
+            try:
+                _send_email(
+                    user.email,
+                    "Verify your TimeZ email",
+                    "Verify your TimeZ account within 24 hours using this link:\n"
+                    + _email_link(raw_token, "verify_email"),
+                )
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.sent", user_id=user.id,
+                    )
+            except Exception:
+                with db.begin():
+                    _record_security_event(
+                        db, "email_verification.delivery_failed", user_id=user.id,
+                        details={"reason": "delivery_unavailable"},
+                    )
+        return UserOutput(
+            id=user.id, email=user.email,
+            email_verified=user.email_verified_at is not None,
+        )
 
     @app.post("/v1/auth/token", response_model=TokenOutput)
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
@@ -661,11 +695,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                 valid = password_hasher.verify(user.password_hash, data.password)
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
-        if not valid or user is None:
+        email_verified = user is not None and user.email_verified_at is not None
+        if not valid or user is None or not email_verified:
             _record_security_event(
                 db, "login.failed", user_id=user.id if user else None,
                 subject_hash=subject_hash, ip_hash=ip_hash,
-                details={"reason": "invalid_credentials"},
+                details={
+                    "reason": "email_not_verified" if valid and user else "invalid_credentials"
+                },
             )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
