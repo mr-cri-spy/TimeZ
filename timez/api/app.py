@@ -36,6 +36,7 @@ from timez.api.models import (
 
 
 logger = logging.getLogger("timez.api")
+logger.setLevel(logging.INFO)
 
 bearer = HTTPBearer(auto_error=False)
 password_hasher = PasswordHasher()
