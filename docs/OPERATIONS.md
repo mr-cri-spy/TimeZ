@@ -22,6 +22,10 @@ The Docker image starts Uvicorn only; schema changes are an explicit release ste
 - `TIMEZ_JWT_SECRET`: randomly generated secret with at least 32 characters; keep it in a secret manager and define a rotation/revocation procedure.
 - `TIMEZ_ALLOWED_HOSTS`: comma-separated public hostnames plus `localhost` for the container health check.
 - `TIMEZ_TRUSTED_PROXY_IPS`: only the actual reverse-proxy source IPs/CIDRs. Never trust arbitrary forwarded headers.
+- `TIMEZ_PUBLIC_URL`: the public HTTPS origin used to construct verification and password-reset links.
+- `TIMEZ_SMTP_HOST`, `TIMEZ_SMTP_PORT` (default 587), and `TIMEZ_SMTP_FROM`.
+- Optional `TIMEZ_SMTP_USERNAME` and `TIMEZ_SMTP_PASSWORD`; store both in the hosting secret manager.
+- Enable `TIMEZ_SMTP_STARTTLS=1` (default) or `TIMEZ_SMTP_USE_SSL=1`. Production refuses to start without HTTPS public URL and SMTP TLS configuration.
 - `TIMEZ_ENABLE_HSTS=1` only when HTTPS is correctly terminated before the application.
 
 Do not enable broad CORS or trust all proxy addresses to work around ingress configuration. Keep the database private to the application network.
@@ -89,4 +93,4 @@ This invalidates access-token checks backed by the session table and all refresh
 
 ## Known operational gaps
 
-MFA, email verification, password recovery, invite email delivery, HttpOnly-cookie browser sessions, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.
+MFA, invite email delivery, HttpOnly-cookie browser sessions, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.
