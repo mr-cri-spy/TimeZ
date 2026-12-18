@@ -1689,6 +1689,53 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             token=None if email_sent else raw_token,
         )
 
+    @app.post("/v1/workspaces/{workspace_id}/invites/{invite_id}/resend",
+              response_model=InviteOutput)
+    def resend_invite(
+        workspace_id: str, invite_id: str,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        membership = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite_id,
+            WorkspaceInvite.workspace_id == workspace_id,
+        ).with_for_update())
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        now = datetime.now(timezone.utc)
+        if (
+            invite.accepted_at is not None or invite.revoked_at is not None
+            or _as_utc(invite.expires_at) <= now
+        ):
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        if membership.role == "admin" and invite.role == "admin":
+            raise HTTPException(status_code=403, detail="Only owners can resend admin invitations")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        raw_token = secrets.token_urlsafe(32)
+        invite.token_hash = _hash_token(raw_token)
+        invite.expires_at = now + timedelta(days=7)
+        invite.delivery_status = "pending"
+        _audit(db, workspace_id, user.id, "invite.resent", "invite", invite.id,
+               {"email": invite.email})
+        db.commit()
+        email_sent = _deliver_workspace_invite_email(invite, workspace, user, raw_token)
+        invite.delivery_status = "sent" if email_sent else "manual"
+        action = "invite.email_sent" if email_sent else "invite.email_failed"
+        _audit(db, workspace_id, user.id, action, "invite", invite.id,
+               {"delivery_status": invite.delivery_status})
+        _record_security_event(
+            db, action, user_id=user.id, details={"workspace_id": workspace_id},
+        )
+        db.commit()
+        return InviteOutput(
+            id=invite.id, email=invite.email, role=invite.role,
+            expires_at=invite.expires_at, delivery_status=invite.delivery_status,
+            token=None if email_sent else raw_token,
+        )
+
     @app.get("/v1/workspaces/{workspace_id}/members",
              response_model=list[MemberOutput])
     def list_members(workspace_id: str,
