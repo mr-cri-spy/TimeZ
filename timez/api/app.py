@@ -398,7 +398,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
                 "duration_ms": round((perf_counter() - started) * 1000, 2),
                 "exception_type": type(exc).__name__,
             }, separators=(",", ":"), sort_keys=True))
-            raise
+            response = JSONResponse(
+                status_code=500, content={"detail": "Internal server error"}
+            )
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
