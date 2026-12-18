@@ -1,4 +1,4 @@
-# Hosted API and dashboard (v0.12 verified-email and recovery preview)
+# Hosted API and dashboard (v0.13 TOTP MFA preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -13,7 +13,8 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Liveness (`/health`) and database readiness (`/ready`) probes.
 - Per-request correlation IDs (`X-Request-ID`) and structured JSON request logs containing route templates, status, and duration without request bodies, query strings, or credentials.
 - Account security center with active/revoked session inventory, per-session revocation, sign-out-all, and recent privacy-preserving security events (registration, login success/failure, throttling, refresh, and revocation). Event history is retained for 180 days; user-facing views omit keyed HMAC identifiers derived from the server secret.
-- Production email verification and password recovery through configurable SMTP with TLS, hashed one-time tokens, generic recovery responses, and session revocation after password reset. Verification links expire after 24 hours; password-reset links expire after 30 minutes. Email requests are throttled per address and client. Existing accounts are grandfathered as verified by migration 0005; new production registrations must verify before login.
+- Production email verification and password recovery through configurable SMTP with TLS, hashed one-time tokens, generic recovery responses, and session revocation after password reset.
+- Optional TOTP multi-factor authentication with encrypted secrets, five-minute MFA challenges, one-time recovery codes, attempt limits, and session revocation when MFA is disabled. Verification links expire after 24 hours; password-reset links expire after 30 minutes. Email requests are throttled per address and client. Existing accounts are grandfathered as verified by migration 0005; new production registrations must verify before login.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
@@ -34,6 +35,11 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - POST /v1/auth/resend-verification
 - POST /v1/auth/forgot-password
 - POST /v1/auth/reset-password
+- POST /v1/auth/mfa/verify
+- GET /v1/me/mfa/status
+- POST /v1/me/mfa/setup
+- POST /v1/me/mfa/confirm
+- POST /v1/me/mfa/disable
 - POST /v1/auth/token
 - POST /v1/auth/refresh
 - POST /v1/auth/logout
