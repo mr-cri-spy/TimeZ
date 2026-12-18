@@ -676,3 +676,24 @@ def test_failed_login_is_visible_without_exposing_identifiers(tmp_path):
         assert failure["details"] == {"reason": "invalid_credentials"}
         assert "subject_hash" not in failure
         assert "ip_hash" not in failure
+
+
+def test_session_center_is_user_scoped(tmp_path):
+    with _client(tmp_path) as client:
+        first = _register_and_login(client, "first-security@example.com")
+        second = _register_and_login(client, "second-security@example.com")
+        first_sessions = client.get("/v1/me/sessions", headers=first).json()
+        second_sessions = client.get("/v1/me/sessions", headers=second).json()
+        first_ids = {item["id"] for item in first_sessions}
+        second_ids = {item["id"] for item in second_sessions}
+        assert first_ids.isdisjoint(second_ids)
+        foreign_id = next(iter(second_ids))
+        assert client.delete(
+            f"/v1/me/sessions/{foreign_id}", headers=first
+        ).status_code == 404
+        first_events = client.get("/v1/me/security-events", headers=first).json()
+        second_events = client.get("/v1/me/security-events", headers=second).json()
+        assert {item["event_type"] for item in first_events} == {"account.registered", "login.succeeded"}
+        assert {item["event_type"] for item in second_events} == {"account.registered", "login.succeeded"}
+        assert client.post("/v1/auth/logout-all", headers=first).status_code == 204
+        assert client.get("/v1/me", headers=second).status_code == 200
