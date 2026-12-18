@@ -884,7 +884,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         record = db.scalar(select(EmailActionToken).where(
             EmailActionToken.token_hash == _hash_token(data.token),
             EmailActionToken.purpose == "verify_email",
-        ))
+        ).with_for_update())
         now = datetime.now(timezone.utc)
         if (
             record is None or record.used_at is not None or record.revoked_at is not None
@@ -1029,7 +1029,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         record = db.scalar(select(EmailActionToken).where(
             EmailActionToken.token_hash == _hash_token(data.token),
             EmailActionToken.purpose == "password_reset",
-        ))
+        ).with_for_update())
         now = datetime.now(timezone.utc)
         if (
             record is None or record.used_at is not None or record.revoked_at is not None
