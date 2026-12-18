@@ -525,6 +525,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.execute(delete(AuthSession).where(
             AuthSession.expires_at < now - timedelta(days=7)
         ).execution_options(synchronize_session=False))
+        db.execute(delete(SecurityEvent).where(
+            SecurityEvent.created_at < now - timedelta(days=180)
+        ).execution_options(synchronize_session=False))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
@@ -536,6 +539,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             LoginAttempt.created_at >= cutoff,
         )) or 0
         if pair_attempts >= 5 or ip_attempts >= 30:
+            _record_security_event(
+                db, "login.throttled", subject_hash=subject_hash, ip_hash=ip_hash,
+                details={"pair_attempts": pair_attempts, "ip_attempts": ip_attempts},
+            )
+            db.commit()
             raise HTTPException(
                 status_code=429, detail="Too many login attempts; try again later",
                 headers={"Retry-After": "900"},
@@ -553,6 +561,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         if not valid or user is None:
+            _record_security_event(
+                db, "login.failed", user_id=user.id if user else None,
+                subject_hash=subject_hash, ip_hash=ip_hash,
+                details={"reason": "invalid_credentials"},
+            )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
             ))
@@ -567,6 +580,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             expires_at=now + timedelta(days=30),
         )
         db.add(session)
+        _record_security_event(
+            db, "login.succeeded", user_id=user.id, session_id=session.id,
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"method": "password"},
+        )
         token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
         db.commit()
