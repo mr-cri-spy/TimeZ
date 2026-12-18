@@ -19,7 +19,13 @@
         <label>Password<input id="auth-password" type="password" minlength="12" autocomplete="current-password" required></label>
         <button class="primary full" id="auth-submit">Sign in</button>
       </form>
-      <p class="auth-switch"><span id="auth-switch-copy">New to TimeZ?</span> <button id="auth-switch" class="text-button">Create account</button></p>
+      <form id="reset-password-form" class="hidden">
+        <label>New password<input id="reset-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+        <button class="primary full" type="submit">Set new password</button>
+      </form>
+      <p class="auth-switch" id="auth-switch-row"><span id="auth-switch-copy">New to TimeZ?</span> <button id="auth-switch" class="text-button">Create account</button></p>
+      <div class="auth-links"><button id="auth-forgot" class="text-button">Forgot password?</button><button id="auth-resend" class="text-button">Resend verification email</button></div>
+      <p id="auth-info" class="auth-info" role="status"></p>
       <p id="auth-error" class="error" role="alert"></p>
     </div>
     <div class="auth-aside">
