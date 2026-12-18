@@ -968,14 +968,14 @@ $("invite-form").addEventListener("submit", async (event) => {
     });
     if (authGeneration !== state.authGeneration) return;
     $("invite-email").value = "";
-    state.inviteTokens[workspaceId] = invite.token;
+    state.inviteTokens[workspaceId] = invite;
     if (state.workspaceId === workspaceId) {
       renderInviteToken();
       await loadTeam();
       if (authGeneration !== state.authGeneration) return;
       renderInviteToken();
       await loadAudit();
-      toast("Invite created");
+      toast(invite.delivery_status === "sent" ? "Invitation email sent" : "Invite created; share the token manually");
     }
   } catch (error) {
     if (authGeneration === state.authGeneration && state.workspaceId === workspaceId) {
