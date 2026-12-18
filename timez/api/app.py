@@ -1346,10 +1346,142 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         _clear_browser_session_cookies(response)
         return response
 
+    @app.post("/v1/me/mfa/enroll", response_model=MfaEnrollmentOutput)
+    def begin_mfa_enrollment(
+        data: MfaEnrollInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid:
+            raise HTTPException(status_code=401, detail="Incorrect password")
+        if user.mfa_enabled_at is not None:
+            raise HTTPException(status_code=409, detail="MFA is already enabled")
+        now = datetime.now(timezone.utc)
+        secret = _new_totp_secret()
+        user.mfa_secret_encrypted = _encrypt_mfa_secret(request.app.state.mfa_cipher, secret)
+        user.mfa_pending_at = now
+        user.mfa_last_used_step = None
+        _record_security_event(
+            db, "mfa.enrollment_started", user_id=user.id,
+            details={"method": "totp"},
+        )
+        db.commit()
+        label = quote(f"TimeZ:{user.email}", safe="")
+        issuer = quote("TimeZ", safe="")
+        uri = (
+            f"otpauth://totp/{label}?secret={secret}&issuer={issuer}"
+            "&algorithm=SHA1&digits=6&period=30"
+        )
+        return MfaEnrollmentOutput(
+            secret=secret, otpauth_uri=uri, expires_at=now + timedelta(minutes=15),
+        )
+
+    @app.post("/v1/me/mfa/enable")
+    def enable_mfa(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        pending_at = _as_utc(user.mfa_pending_at) if user.mfa_pending_at else None
+        if (
+            not password_valid or not user.mfa_secret_encrypted or pending_at is None
+            or pending_at + timedelta(minutes=15) <= now
+        ):
+            _record_mfa_failure(db, user.id, "enable")
+            db.commit()
+            raise HTTPException(status_code=400, detail="MFA setup is invalid or expired")
+        secret = _decrypt_mfa_secret(request, user.mfa_secret_encrypted)
+        step = _matching_totp_step(secret, data.code, now)
+        if step is None or not _consume_totp_step(db, user, step):
+            _record_mfa_failure(db, user.id, "enable")
+            db.commit()
+            raise HTTPException(status_code=400, detail="MFA code is invalid or expired")
+        user.mfa_enabled_at = now
+        user.mfa_pending_at = None
+        recovery_codes = _generate_recovery_codes(db, user.id)
+        _record_security_event(
+            db, "mfa.enabled", user_id=user.id,
+            details={"recovery_codes_issued": len(recovery_codes)},
+        )
+        db.commit()
+        return {"status": "enabled", "recovery_codes": recovery_codes}
+
+    @app.post("/v1/me/mfa/recovery-codes")
+    def regenerate_mfa_recovery_codes(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if user.mfa_enabled_at is None:
+            raise HTTPException(status_code=409, detail="MFA is not enabled")
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid or not _verify_mfa_proof(request, db, user, data.code, now):
+            _record_mfa_failure(db, user.id, "recovery_codes")
+            db.commit()
+            raise HTTPException(status_code=401, detail="MFA proof is invalid")
+        recovery_codes = _generate_recovery_codes(db, user.id)
+        _record_security_event(
+            db, "mfa.recovery_codes_regenerated", user_id=user.id,
+            details={"recovery_codes_issued": len(recovery_codes)},
+        )
+        db.commit()
+        return {"status": "regenerated", "recovery_codes": recovery_codes}
+
+    @app.post("/v1/me/mfa/disable")
+    def disable_mfa(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if user.mfa_enabled_at is None:
+            raise HTTPException(status_code=409, detail="MFA is not enabled")
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid or not _verify_mfa_proof(request, db, user, data.code, now):
+            _record_mfa_failure(db, user.id, "disable")
+            db.commit()
+            raise HTTPException(status_code=401, detail="MFA proof is invalid")
+        db.execute(delete(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == user.id,
+        ).execution_options(synchronize_session=False))
+        user.mfa_secret_encrypted = None
+        user.mfa_pending_at = None
+        user.mfa_enabled_at = None
+        user.mfa_last_used_step = None
+        _record_security_event(db, "mfa.disabled", user_id=user.id)
+        db.commit()
+        return {"status": "disabled"}
+
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
         return UserOutput(
-            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,
+            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,\n            mfa_enabled=user.mfa_enabled_at is not None,
         )
 
     @app.get("/v1/me/sessions", response_model=list[SessionOutput])
