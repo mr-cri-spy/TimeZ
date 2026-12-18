@@ -699,13 +699,15 @@ $("auth-form").addEventListener("submit", async (event) => {
         return;
       }
     }
-    const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
+    await api("/v1/auth/cookie/login", {
+      method: "POST", body: { email, password },
+    });
     state.authGeneration += 1;
     state.refreshPromise = null;
-    state.token = result.access_token;
-    state.refreshToken = result.refresh_token;
-    sessionStorage.setItem("timez_token", state.token);
-    sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+    state.token = null;
+    state.refreshToken = null;
+    sessionStorage.removeItem("timez_token");
+    sessionStorage.removeItem("timez_refresh_token");
     await boot();
   } catch (error) {
     setError("auth-error", error.message);
@@ -997,5 +999,5 @@ const initialAuthParams = new URLSearchParams(window.location.hash.replace(/^#/,
 const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.has("reset_password");
 handleAuthLink();
 renderDraftTasks();
-if (state.token && !hasAuthLink) boot();
+if ((state.token || readCookie("timez_csrf")) && !hasAuthLink) boot();
 else showAuth();
