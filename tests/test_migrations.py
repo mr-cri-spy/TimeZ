@@ -1,0 +1,31 @@
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
+
+
+def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIMEZ_API_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TIMEZ_ENV", raising=False)
+    database = tmp_path / "migrations.db"
+    root = Path(__file__).resolve().parents[1]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database}")
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        inspector = inspect(engine)
+        assert "security_events" in inspector.get_table_names()
+        indexes = {item["name"] for item in inspector.get_indexes("security_events")}
+        assert "ix_security_events_user_created" in indexes
+        assert "ix_security_events_type_created" in indexes
+        with engine.connect() as connection:
+            revision = connection.exec_driver_sql(
+                "SELECT version_num FROM alembic_version"
+            ).scalar_one()
+        assert revision == "0004_security_center"
+    finally:
+        engine.dispose()
