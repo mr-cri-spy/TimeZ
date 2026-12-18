@@ -892,6 +892,8 @@ def test_browser_session_uses_httponly_cookies_and_csrf(tmp_path):
         assert refreshed.status_code == 200
         assert client.cookies.get("timez_refresh") != old_refresh
         assert client.get("/v1/me").status_code == 200
+        stale_csrf = client.post("/v1/auth/cookie/logout", headers=headers)
+        assert stale_csrf.status_code == 403
         headers["X-TimeZ-CSRF"] = client.cookies.get("timez_csrf")
 
         logout = client.post("/v1/auth/cookie/logout", headers=headers)
