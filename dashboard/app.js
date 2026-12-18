@@ -129,39 +129,7 @@ async function signOut(showMessage = true, revoke = true) {
   state.authGeneration += 1;
   const generation = state.authGeneration;
   state.refreshPromise = null;
-  let revoked = !revoke && !cookieMode;
-  if (revoke && accessToken) {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 8000);
-    try {
-      let response = await fetch("/v1/auth/logout", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
-        credentials: "same-origin", signal: controller.signal,
-      });
-      if (response.status === 401 && refreshToken) {
-        const refreshed = await fetch("/v1/auth/refresh", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refreshToken }),
-          credentials: "same-origin", signal: controller.signal,
-        });
-        if (refreshed.ok) {
-          const pair = await refreshed.json();
-          response = await fetch("/v1/auth/logout", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${pair.access_token}` },
-            credentials: "same-origin", signal: controller.signal,
-          });
-        }
-      }
-      revoked = response.status === 204;
-    } catch {
-      revoked = false;
-    } finally {
-      window.clearTimeout(timeout);
-    }
-  }
+  let revoked = !revoke;
   if (cookieMode) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
@@ -170,12 +138,38 @@ async function signOut(showMessage = true, revoke = true) {
         method: "POST", headers: csrfHeaders(),
         credentials: "same-origin", signal: controller.signal,
       });
-      revoked = response.status === 204 && (revoked || !accessToken || !revoke);
+      revoked = response.status === 204;
     } catch {
       revoked = false;
     } finally {
       window.clearTimeout(timeout);
     }
+  } else if (revoke && (accessToken || refreshToken)) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      let token = accessToken;
+      if (!token && refreshToken) {
+        const refreshed = await fetch("/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          credentials: "same-origin", signal: controller.signal,
+        });
+        if (refreshed.ok) token = (await refreshed.json()).access_token;
+      }
+      const response = token ? await fetch("/v1/auth/logout", {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+        credentials: "same-origin", signal: controller.signal,
+      }) : null;
+      revoked = response?.status === 204;
+    } catch {
+      revoked = false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  } else {
+    revoked = true;
   }
   if (state.authGeneration !== generation) return false;
   if (!revoked) {
