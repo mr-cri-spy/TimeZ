@@ -762,7 +762,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.12.0", lifespan=lifespan,
+        title="TimeZ API", version="0.14.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
