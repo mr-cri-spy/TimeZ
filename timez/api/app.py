@@ -31,7 +31,7 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    Project, RefreshToken, User, Workspace, WorkspaceInvite,
+    Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -107,6 +107,21 @@ class InviteOutput(BaseModel):
     role: str
     expires_at: datetime
     token: str | None = None
+
+
+class SessionOutput(BaseModel):
+    id: str
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+    is_current: bool
+
+
+class SecurityEventOutput(BaseModel):
+    id: str
+    event_type: str
+    details: dict
+    created_at: datetime
 
 
 class MemberOutput(BaseModel):
@@ -282,6 +297,26 @@ def _current_user(
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     request.state.session_id = session_id
     return user
+
+def _record_security_event(
+    db: Session,
+    event_type: str,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    subject_hash: str | None = None,
+    ip_hash: str | None = None,
+    details: dict | None = None,
+) -> None:
+    db.add(SecurityEvent(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        session_id=session_id,
+        event_type=event_type,
+        subject_hash=subject_hash,
+        ip_hash=ip_hash,
+        details=details or {},
+    ))
+
 
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
