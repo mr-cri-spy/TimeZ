@@ -292,12 +292,17 @@ def _require_same_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     if not origin:
         raise HTTPException(status_code=403, detail="Same-origin request required")
-    supplied = urlsplit(origin)
-    expected = urlsplit(str(request.base_url))
+    try:
+        supplied = urlsplit(origin)
+        expected = urlsplit(str(request.base_url))
+        supplied_port = supplied.port or (443 if supplied.scheme == "https" else 80)
+        expected_port = expected.port or (443 if expected.scheme == "https" else 80)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Cross-origin request rejected") from None
     if (
         supplied.scheme != expected.scheme
         or supplied.hostname != expected.hostname
-        or supplied.port != expected.port
+        or supplied_port != expected_port
         or supplied.path not in {"", "/"}
         or supplied.query or supplied.fragment
         or supplied.username is not None
