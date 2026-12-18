@@ -187,29 +187,46 @@ def _hash_token(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _issue_access_token(user_id: str, session_id: str, secret: str) -> tuple[str, int]:
+def _remaining_seconds(deadline: datetime, now: datetime) -> int:
+    return max(0, int((_as_utc(deadline) - now).total_seconds()))
+
+
+def _issue_access_token(
+    user_id: str, session_id: str, secret: str, session_expires_at: datetime,
+) -> tuple[str, int]:
     now = datetime.now(timezone.utc)
-    expires = now + timedelta(minutes=15)
+    expires = min(now + timedelta(minutes=15), _as_utc(session_expires_at))
+    ttl = _remaining_seconds(expires, now)
     token = jwt.encode({
         "sub": user_id, "sid": session_id, "iat": now,
         "exp": expires, "iss": "timez-api",
     }, secret, algorithm="HS256")
-    return token, 900
+    return token, ttl
 
 
-def _new_refresh_token(session_id: str) -> tuple[str, RefreshToken, int]:
+def _new_refresh_token(
+    session_id: str, session_expires_at: datetime,
+) -> tuple[str, RefreshToken, int]:
     raw = secrets.token_urlsafe(48)
-    expires = datetime.now(timezone.utc) + timedelta(days=30)
+    now = datetime.now(timezone.utc)
+    expires = min(now + timedelta(days=30), _as_utc(session_expires_at))
+    ttl = _remaining_seconds(expires, now)
     record = RefreshToken(
         id=str(uuid.uuid4()), session_id=session_id, token_hash=_hash_token(raw),
         expires_at=expires,
     )
-    return raw, record, 30 * 24 * 60 * 60
+    return raw, record, ttl
 
 
-def _token_pair(user_id: str, session_id: str, secret: str) -> tuple[TokenOutput, RefreshToken]:
-    access_token, access_ttl = _issue_access_token(user_id, session_id, secret)
-    refresh_token, refresh_record, refresh_ttl = _new_refresh_token(session_id)
+def _token_pair(
+    user_id: str, session: AuthSession, secret: str,
+) -> tuple[TokenOutput, RefreshToken]:
+    access_token, access_ttl = _issue_access_token(
+        user_id, session.id, secret, session.expires_at
+    )
+    refresh_token, refresh_record, refresh_ttl = _new_refresh_token(
+        session.id, session.expires_at
+    )
     return TokenOutput(
         access_token=access_token, refresh_token=refresh_token,
         expires_in=access_ttl, refresh_expires_in=refresh_ttl,
@@ -449,7 +466,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             expires_at=now + timedelta(days=30),
         )
         db.add(session)
-        token_pair, refresh_record = _token_pair(user.id, session.id, _secret(request))
+        token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
         db.commit()
         return token_pair
