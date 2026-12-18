@@ -6,7 +6,7 @@ const state = {
   authGeneration: 0,
   workspaceGeneration: 0,
   inviteTokens: {},
-  pendingInviteToken: sessionStorage.getItem("timez_pending_invite"),
+  pendingInviteToken: localStorage.getItem("timez_pending_invite"),
   user: null,
   workspaces: [],
   workspaceId: null,
@@ -275,6 +275,42 @@ async function loadWorkspaces() {
     state.workspaceId = state.workspaces[0].id;
     select.value = state.workspaceId;
     await loadWorkspace();
+  }
+}
+
+async function acceptPendingInvite() {
+  const token = state.pendingInviteToken;
+  if (!token || !state.user) return;
+  const authGeneration = state.authGeneration;
+  try {
+    const accepted = await api("/v1/invites/accept", {
+      method: "POST", body: { token },
+    });
+    if (authGeneration !== state.authGeneration || state.pendingInviteToken !== token) return;
+    state.pendingInviteToken = null;
+    localStorage.removeItem("timez_pending_invite");
+    state.workspaces = await api("/v1/workspaces");
+    if (authGeneration !== state.authGeneration) return;
+    clearSelect($("workspace-select"), "Choose workspace");
+    state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+    const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id);
+    if (joined) {
+      state.workspaceId = joined.id;
+      $("workspace-select").value = joined.id;
+      await loadWorkspace();
+    }
+    toast("Workspace invitation accepted");
+  } catch (error) {
+    if (authGeneration !== state.authGeneration) return;
+    if (error.status === 403) {
+      toast("This invitation is for a different email. Sign out and sign in with the invited email address.");
+    } else if ([404, 409, 410].includes(error.status)) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+      setError("auth-error", error.message);
+    } else {
+      toast("Invitation acceptance could not complete. It will be retried after your next sign-in.");
+    }
   }
 }
 
@@ -827,8 +863,18 @@ async function handleAuthLink() {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const verifyToken = params.get("verify_email");
   const resetToken = params.get("reset_password");
-  if (!verifyToken && !resetToken) return;
+  const inviteToken = params.get("accept_invite");
+  if (!verifyToken && !resetToken && !inviteToken) return;
   window.history.replaceState({}, "", window.location.pathname + window.location.search);
+  if (inviteToken) {
+    state.pendingInviteToken = inviteToken;
+    localStorage.setItem("timez_pending_invite", inviteToken);
+    if (!state.token && !readCookie("timez_csrf")) {
+      showAuth();
+      $("auth-info").textContent = "You have a workspace invitation. Sign in or create an account using the invited email address.";
+    }
+    return;
+  }
   showAuth();
   if (verifyToken) {
     try {
@@ -1131,6 +1177,7 @@ async function boot() {
     await loadWorkspaces();
     if (generation !== state.authGeneration) return;
     await loadSecurity();
+    await acceptPendingInvite();
   } catch (error) {
     if (generation !== state.authGeneration) return;
     if (!state.token || error.status === 401) {
@@ -1150,4 +1197,9 @@ const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.h
 handleAuthLink();
 renderDraftTasks();
 if ((state.token || readCookie("timez_csrf")) && !hasAuthLink) boot();
-else showAuth();
+else {
+  showAuth();
+  if (state.pendingInviteToken) {
+    $("auth-info").textContent = "You have a pending workspace invitation. Sign in or create an account using the invited email address.";
+  }
+}
