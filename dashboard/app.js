@@ -19,6 +19,17 @@ const state = {
   resetToken: null,
 };
 
+function readCookie(name) {
+  const prefix = `${name}=`;
+  const item = document.cookie.split("; ").find((value) => value.startsWith(prefix));
+  return item ? decodeURIComponent(item.slice(prefix.length)) : "";
+}
+
+function csrfHeaders(headers = {}) {
+  const token = readCookie("timez_csrf");
+  return token ? { ...headers, "X-TimeZ-CSRF": token } : headers;
+}
+
 function toast(message) {
   const el = $("toast");
   el.textContent = message;
@@ -34,38 +45,55 @@ function setError(id, message = "") {
 async function api(path, options = {}, allowRefresh = true) {
   const authGeneration = state.authGeneration;
   const requestToken = state.token;
-  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  const headers = csrfHeaders({ Accept: "application/json", ...(options.headers || {}) });
   if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   if (options.body) {
     headers["Content-Type"] = "application/json";
     if (typeof options.body !== "string") options.body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, {
+    ...options, headers, credentials: "same-origin",
+  });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
   if (response.status === 401 && authGeneration !== state.authGeneration) {
     const stale = new Error("Authentication changed; retry this action.");
     stale.status = 401;
     throw stale;
   }
-  if (response.status === 401 && allowRefresh && state.refreshToken &&
-      path !== "/v1/auth/token" && path !== "/v1/auth/refresh") {
+  const legacyRefresh = Boolean(state.refreshToken);
+  const cookieRefresh = !legacyRefresh && Boolean(readCookie("timez_csrf"));
+  if (response.status === 401 && allowRefresh && (legacyRefresh || cookieRefresh) &&
+      !path.includes("/auth/") ) {
     const refreshToken = state.refreshToken;
     try {
       if (!state.refreshPromise || state.refreshPromise.generation !== authGeneration) {
         const promise = (async () => {
-          const refreshed = await fetch("/v1/auth/refresh", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: refreshToken }),
-          });
-          if (!refreshed.ok) throw new Error("Refresh rejected");
-          const pair = await refreshed.json();
-          if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
-            throw new Error("Authentication changed during refresh");
+          if (legacyRefresh) {
+            const refreshed = await fetch("/v1/auth/refresh", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refresh_token: refreshToken }),
+              credentials: "same-origin",
+            });
+            if (!refreshed.ok) throw new Error("Refresh rejected");
+            const pair = await refreshed.json();
+            if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
+              throw new Error("Authentication changed during refresh");
+            }
+            state.token = pair.access_token;
+            state.refreshToken = pair.refresh_token;
+            sessionStorage.setItem("timez_token", state.token);
+            sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+          } else {
+            const refreshed = await fetch("/v1/auth/cookie/refresh", {
+              method: "POST", headers: csrfHeaders({ Accept: "application/json" }),
+              credentials: "same-origin",
+            });
+            if (!refreshed.ok) throw new Error("Browser refresh rejected");
+            if (state.authGeneration !== authGeneration) {
+              throw new Error("Authentication changed during refresh");
+            }
           }
-          state.token = pair.access_token;
-          state.refreshToken = pair.refresh_token;
-          sessionStorage.setItem("timez_token", state.token);
-          sessionStorage.setItem("timez_refresh_token", state.refreshToken);
         })();
         state.refreshPromise = { generation: authGeneration, promise };
       }
@@ -74,14 +102,16 @@ async function api(path, options = {}, allowRefresh = true) {
       if (state.authGeneration !== authGeneration) throw new Error("Authentication changed");
       return api(path, options, false);
     } catch {
-      if (state.authGeneration === authGeneration) signOut(false, false);
+      if (state.authGeneration === authGeneration) await signOut(false, false);
       throw new Error("Your session expired or changed. Please sign in again.");
     } finally {
       if (state.refreshPromise?.generation === authGeneration) state.refreshPromise = null;
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && state.token && state.authGeneration === authGeneration) signOut(false, false);
+    if (response.status === 401 && state.token && state.authGeneration === authGeneration) {
+      await signOut(false, false);
+    }
     const detail = payload?.detail;
     const error = new Error(
       typeof detail === "string" ? detail : `Request failed (${response.status})`,
@@ -90,16 +120,6 @@ async function api(path, options = {}, allowRefresh = true) {
     throw error;
   }
   return payload;
-}
-
-function showApp() {
-  $("auth-screen").classList.add("hidden");
-  $("app-shell").classList.remove("hidden");
-}
-
-function showAuth() {
-  $("app-shell").classList.add("hidden");
-  $("auth-screen").classList.remove("hidden");
 }
 
 async function signOut(showMessage = true, revoke = true) {
