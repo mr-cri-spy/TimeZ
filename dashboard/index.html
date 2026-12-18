@@ -17,6 +17,7 @@
       <form id="auth-form">
         <label>Email<input id="auth-email" type="email" autocomplete="username" required></label>
         <label>Password<input id="auth-password" type="password" minlength="12" autocomplete="current-password" required></label>
+        <label id="mfa-login-field" class="hidden">Authenticator or recovery code<input id="auth-mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="6-digit code or recovery code"></label>
         <button class="primary full" id="auth-submit">Sign in</button>
       </form>
       <form id="reset-password-form" class="hidden">
