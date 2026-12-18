@@ -4,7 +4,7 @@ Revision ID: 0006_totp_mfa
 Revises: 0005_email_identity
 """
 from alembic import op
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
 
 revision = "0006_totp_mfa"
 down_revision = "0005_email_identity"
