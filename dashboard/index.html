@@ -168,7 +168,10 @@
         </div>
         <div class="mfa-panel">
           <div class="mfa-heading"><div><h4>Multi-factor authentication</h4><p class="muted">Protect sign-ins with an authenticator app and one-time recovery codes.</p></div><span id="mfa-status" class="pill subtle">Disabled</span></div>
-          <button id="mfa-enroll" class="secondary">Set up authenticator</button>
+          <form id="mfa-enroll-form" class="mfa-form">
+            <label class="field-label">Confirm password<input id="mfa-enroll-password" type="password" autocomplete="current-password" required></label>
+            <button id="mfa-enroll" class="secondary" type="submit">Set up authenticator</button>
+          </form>
           <div id="mfa-enrollment" class="mfa-enrollment hidden">
             <p class="muted">Add this account to your authenticator app using the setup key or open the authenticator link.</p>
             <label class="field-label">Manual setup key<code id="mfa-secret" class="mfa-secret"></code></label>
