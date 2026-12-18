@@ -62,8 +62,14 @@ async function api(path, options = {}, allowRefresh = true) {
   }
   const legacyRefresh = Boolean(state.refreshToken);
   const cookieRefresh = !legacyRefresh && Boolean(readCookie("timez_csrf"));
+  const skipRefresh = new Set([
+    "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/cookie/login",
+    "/v1/auth/cookie/refresh", "/v1/auth/cookie/logout",
+    "/v1/auth/verify-email", "/v1/auth/resend-verification",
+    "/v1/auth/forgot-password", "/v1/auth/reset-password",
+  ]);
   if (response.status === 401 && allowRefresh && (legacyRefresh || cookieRefresh) &&
-      !path.includes("/auth/") ) {
+      !skipRefresh.has(path)) {
     const refreshToken = state.refreshToken;
     try {
       if (!state.refreshPromise || state.refreshPromise.generation !== authGeneration) {
