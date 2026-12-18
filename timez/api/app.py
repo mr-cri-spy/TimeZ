@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import os
 import secrets
 import uuid
@@ -8,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from typing import Annotated
 
 import jwt
@@ -31,6 +34,8 @@ from timez.api.models import (
     Project, RefreshToken, User, Workspace, WorkspaceInvite,
 )
 
+
+logger = logging.getLogger("timez.api")
 
 bearer = HTTPBearer(auto_error=False)
 password_hasher = PasswordHasher()
@@ -353,7 +358,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.9.0", lifespan=lifespan,
+        title="TimeZ API", version="0.10.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
@@ -363,16 +368,38 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
+        started = perf_counter()
+        request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
         content_length = request.headers.get("content-length")
         if content_length:
             try:
-                if int(content_length) > 1_048_576:
-                    return JSONResponse(
-                        status_code=413, content={"detail": "Request body exceeds 1 MiB"}
-                    )
+                oversized = int(content_length) > 1_048_576
             except ValueError:
-                return JSONResponse(status_code=400, content={"detail": "Invalid content length"})
-        response = await call_next(request)
+                response = JSONResponse(status_code=400, content={"detail": "Invalid content length"})
+            else:
+                response = (
+                    JSONResponse(status_code=413, content={"detail": "Request body exceeds 1 MiB"})
+                    if oversized else None
+                )
+        else:
+            response = None
+        try:
+            if response is None:
+                response = await call_next(request)
+        except Exception as exc:
+            route = request.scope.get("route")
+            logger.error(json.dumps({
+                "event": "http.request",
+                "request_id": request_id,
+                "method": request.method,
+                "route": getattr(route, "path", "unmatched"),
+                "status_code": 500,
+                "duration_ms": round((perf_counter() - started) * 1000, 2),
+                "exception_type": type(exc).__name__,
+            }, separators=(",", ":"), sort_keys=True))
+            raise
+        response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -390,6 +417,18 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             response.headers["Strict-Transport-Security"] = (
                 "max-age=31536000; includeSubDomains"
             )
+        route = request.scope.get("route")
+        logger.log(
+            logging.WARNING if response.status_code >= 500 else logging.INFO,
+            json.dumps({
+                "event": "http.request",
+                "request_id": request_id,
+                "method": request.method,
+                "route": getattr(route, "path", "unmatched"),
+                "status_code": response.status_code,
+                "duration_ms": round((perf_counter() - started) * 1000, 2),
+            }, separators=(",", ":"), sort_keys=True),
+        )
         return response
     app.state.session_factory = factory
     app.state.jwt_secret = secret
@@ -397,7 +436,16 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.9.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.10.0"}
+
+    @app.get("/ready")
+    def readiness():
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+        except Exception:
+            raise HTTPException(status_code=503, detail="Service is not ready") from None
+        return {"status": "ready", "service": "timez-api"}
 
     @app.post("/v1/auth/register", response_model=UserOutput, status_code=201)
     def register(data: RegisterInput, db: Annotated[Session, Depends(_session)]):
