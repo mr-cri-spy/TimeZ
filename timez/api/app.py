@@ -1305,7 +1305,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.execute(delete(MfaRecoveryCode).where(
             MfaRecoveryCode.user_id == user.id
         ).execution_options(synchronize_session=False))
-        recovery_codes = [secrets.token_hex(6).upper() for _ in range(10)]
+        recovery_codes = [secrets.token_hex(12).upper() for _ in range(10)]
         for code in recovery_codes:
             db.add(MfaRecoveryCode(
                 id=str(uuid.uuid4()), user_id=user.id,
@@ -1316,7 +1316,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             details={"recovery_codes_issued": len(recovery_codes)},
         )
         db.commit()
-        formatted = [f"{code[:4]}-{code[4:8]}-{code[8:]}" for code in recovery_codes]
+        formatted = [f"{code[:6]}-{code[6:12]}-{code[12:18]}-{code[18:]}" for code in recovery_codes]
         return {"enabled": True, "recovery_codes": formatted}
 
     @app.post("/v1/auth/mfa/verify", response_model=LoginOutput)
