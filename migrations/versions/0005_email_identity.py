@@ -15,7 +15,10 @@ depends_on = None
 def upgrade() -> None:
     op.add_column("users", Column("email_verified_at", DateTime(timezone=True), nullable=True))
     # Grandfather existing accounts; new production registrations must verify.
-    op.execute("UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE email_verified_at IS NULL")
+    op.execute(
+        "UPDATE users SET email_verified_at = CURRENT_TIMESTAMP "
+        "WHERE email_verified_at IS NULL"
+    )
     op.create_table(
         "email_action_tokens",
         Column("id", String(36), primary_key=True),
@@ -28,8 +31,12 @@ def upgrade() -> None:
         Column("revoked_at", DateTime(timezone=True), nullable=True),
     )
     op.create_index("ix_email_action_tokens_user_id", "email_action_tokens", ["user_id"])
-    op.create_index("ix_email_action_tokens_token_hash", "email_action_tokens", ["token_hash"], unique=True)
-    op.create_index("ix_email_action_tokens_user_purpose", "email_action_tokens", ["user_id", "purpose"])
+    op.create_index(
+        "ix_email_action_tokens_token_hash", "email_action_tokens", ["token_hash"], unique=True
+    )
+    op.create_index(
+        "ix_email_action_tokens_user_purpose", "email_action_tokens", ["user_id", "purpose"]
+    )
     op.create_index("ix_email_action_tokens_expiry", "email_action_tokens", ["expires_at"])
 
 
