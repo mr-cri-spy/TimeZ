@@ -497,6 +497,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         user = User(id=str(uuid.uuid4()), email=str(data.email).lower(),
                     password_hash=password_hasher.hash(data.password))
         db.add(user)
+        _record_security_event(db, "account.registered", user_id=user.id)
         try:
             db.commit()
         except IntegrityError:
@@ -601,6 +602,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         session = db.get(AuthSession, record.session_id)
         now = datetime.now(timezone.utc)
         if record.used_at is not None or record.revoked_at is not None:
+            _record_security_event(
+                db, "session.refresh_reuse_detected",
+                user_id=session.user_id if session else None,
+                session_id=session.id if session else None,
+                details={"reason": "used_or_revoked_refresh_token"},
+            )
             if session is not None and session.revoked_at is None:
                 _revoke_session(db, session, now)
                 db.commit()
@@ -609,6 +616,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             session is None or session.revoked_at is not None
             or _as_utc(session.expires_at) <= now or _as_utc(record.expires_at) <= now
         ):
+            _record_security_event(
+                db, "session.refresh_rejected",
+                user_id=session.user_id if session else None,
+                session_id=session.id if session else None,
+                details={"reason": "expired_or_revoked"},
+            )
             if session is not None and session.revoked_at is None:
                 _revoke_session(db, session, now)
                 db.commit()
@@ -618,6 +631,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             RefreshToken.used_at.is_(None), RefreshToken.revoked_at.is_(None),
         ).values(used_at=now))
         if consumed.rowcount != 1:
+            _record_security_event(
+                db, "session.refresh_reuse_detected",
+                user_id=session.user_id, session_id=session.id,
+                details={"reason": "concurrent_refresh"},
+            )
             _revoke_session(db, session, now)
             db.commit()
             raise HTTPException(status_code=401, detail="Refresh token reuse detected")
@@ -628,6 +646,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(status_code=401, detail="Invalid refresh token")
         token_pair, next_refresh = _token_pair(user.id, session, _secret(request))
         db.add(next_refresh)
+        _record_security_event(
+            db, "session.refreshed", user_id=user.id, session_id=session.id,
+        )
         db.commit()
         return token_pair
 
@@ -637,6 +658,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         session = db.get(AuthSession, request.state.session_id)
         if session is not None and session.revoked_at is None:
             _revoke_session(db, session, datetime.now(timezone.utc))
+            _record_security_event(
+                db, "session.revoked", user_id=user.id, session_id=session.id,
+                details={"reason": "logout"},
+            )
             db.commit()
         return Response(status_code=204)
 
