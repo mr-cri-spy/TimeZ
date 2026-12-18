@@ -969,7 +969,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
-        return UserOutput(id=user.id, email=user.email)
+        return UserOutput(
+            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,
+        )
 
     @app.get("/v1/me/sessions", response_model=list[SessionOutput])
     def list_sessions(
