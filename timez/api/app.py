@@ -166,8 +166,8 @@ class UserOutput(BaseModel):
     mfa_enabled: bool = False
 
 
-class MfaCodeInput(BaseModel):
-    code: str = Field(min_length=6, max_length=20)
+class MfaEnrollInput(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
 
 
 class MfaProofInput(BaseModel):
