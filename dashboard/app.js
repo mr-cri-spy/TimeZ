@@ -141,6 +141,12 @@ async function signOut(showMessage = true, revoke = true) {
     }
   }
   if (state.authGeneration !== generation) return false;
+  if (!revoked) {
+    if (showMessage) {
+      toast("Server logout was not confirmed. Your session is still active; retry logout when the connection is restored.");
+    }
+    return false;
+  }
   state.token = null;
   state.refreshToken = null;
   state.inviteTokens = {};
@@ -151,9 +157,7 @@ async function signOut(showMessage = true, revoke = true) {
   sessionStorage.removeItem("timez_refresh_token");
   showAuth();
   if (showMessage) {
-    toast(revoked
-      ? "Signed out; server session revoked."
-      : "Signed out locally. Server revocation could not be confirmed; the session may remain active until it expires.");
+    toast("Signed out; server session revoked.");
   }
   return revoked;
 }
