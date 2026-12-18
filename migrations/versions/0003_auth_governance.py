@@ -4,7 +4,7 @@ Revision ID: 0003_auth_governance
 Revises: 0002_hosted_actuals
 """
 from alembic import op
-from sqlalchemy import Column, DateTime, ForeignKey, String
+from sqlalchemy import Column, DateTime, ForeignKey, String, text
 
 revision = "0003_auth_governance"
 down_revision = "0002_hosted_actuals"
@@ -65,7 +65,29 @@ def upgrade() -> None:
         Column("accepted_at", DateTime(timezone=True), nullable=True),
         Column("revoked_at", DateTime(timezone=True), nullable=True),
     )
+    op.execute(text("""
+        UPDATE workspace_invites SET revoked_at = CURRENT_TIMESTAMP
+        WHERE accepted_at IS NULL AND revoked_at IS NULL AND expires_at <= CURRENT_TIMESTAMP
+    """))
+    op.execute(text("""
+        UPDATE workspace_invites SET revoked_at = CURRENT_TIMESTAMP
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY workspace_id, email ORDER BY created_at DESC
+                ) AS position
+                FROM workspace_invites
+                WHERE accepted_at IS NULL AND revoked_at IS NULL
+            ) ranked WHERE position > 1
+        )
+    """))
     op.create_index("ix_workspace_invites_workspace_id", "workspace_invites", ["workspace_id"])
+    op.create_index(
+        "uq_workspace_invites_active_email", "workspace_invites",
+        ["workspace_id", "email"], unique=True,
+        sqlite_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+        postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+    )
     op.create_index("ix_workspace_invites_email", "workspace_invites", ["email"])
     op.create_index(
         "ix_workspace_invites_token_hash", "workspace_invites", ["token_hash"], unique=True
@@ -73,6 +95,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index("uq_workspace_invites_active_email", table_name="workspace_invites")
     op.drop_index("ix_workspace_invites_token_hash", table_name="workspace_invites")
     op.drop_index("ix_workspace_invites_email", table_name="workspace_invites")
     op.drop_index("ix_workspace_invites_workspace_id", table_name="workspace_invites")
