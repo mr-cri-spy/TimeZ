@@ -125,10 +125,11 @@ async function api(path, options = {}, allowRefresh = true) {
 async function signOut(showMessage = true, revoke = true) {
   const accessToken = state.token;
   const refreshToken = state.refreshToken;
+  const cookieMode = Boolean(readCookie("timez_csrf"));
   state.authGeneration += 1;
   const generation = state.authGeneration;
   state.refreshPromise = null;
-  let revoked = !revoke || !accessToken;
+  let revoked = !revoke && !cookieMode;
   if (revoke && accessToken) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
@@ -136,25 +137,40 @@ async function signOut(showMessage = true, revoke = true) {
       let response = await fetch("/v1/auth/logout", {
         method: "POST",
         headers: { Authorization: `Bearer ${accessToken}` },
-        signal: controller.signal,
+        credentials: "same-origin", signal: controller.signal,
       });
       if (response.status === 401 && refreshToken) {
         const refreshed = await fetch("/v1/auth/refresh", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refresh_token: refreshToken }),
-          signal: controller.signal,
+          credentials: "same-origin", signal: controller.signal,
         });
         if (refreshed.ok) {
           const pair = await refreshed.json();
           response = await fetch("/v1/auth/logout", {
             method: "POST",
             headers: { Authorization: `Bearer ${pair.access_token}` },
-            signal: controller.signal,
+            credentials: "same-origin", signal: controller.signal,
           });
         }
       }
       revoked = response.status === 204;
+    } catch {
+      revoked = false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+  if (cookieMode) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch("/v1/auth/cookie/logout", {
+        method: "POST", headers: csrfHeaders(),
+        credentials: "same-origin", signal: controller.signal,
+      });
+      revoked = response.status === 204 && (revoked || !accessToken || !revoke);
     } catch {
       revoked = false;
     } finally {
@@ -177,10 +193,8 @@ async function signOut(showMessage = true, revoke = true) {
   sessionStorage.removeItem("timez_token");
   sessionStorage.removeItem("timez_refresh_token");
   showAuth();
-  if (showMessage) {
-    toast("Signed out; server session revoked.");
-  }
-  return revoked;
+  if (showMessage) toast("Signed out; server session revoked.");
+  return true;
 }
 
 function setAuthMode(register) {
