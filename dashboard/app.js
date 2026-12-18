@@ -102,37 +102,60 @@ function showAuth() {
 }
 
 async function signOut(showMessage = true, revoke = true) {
-  if (revoke && state.token) {
-    const generation = state.authGeneration;
+  const accessToken = state.token;
+  const refreshToken = state.refreshToken;
+  state.authGeneration += 1;
+  const generation = state.authGeneration;
+  state.refreshPromise = null;
+  let revoked = !revoke || !accessToken;
+  if (revoke && accessToken) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch("/v1/auth/logout", {
+      let response = await fetch("/v1/auth/logout", {
         method: "POST",
-        headers: { Authorization: `Bearer ${state.token}` },
+        headers: { Authorization: `Bearer ${accessToken}` },
         signal: controller.signal,
       });
-      if (response.status !== 204) throw new Error("Server did not confirm session revocation");
+      if (response.status === 401 && refreshToken) {
+        const refreshed = await fetch("/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          signal: controller.signal,
+        });
+        if (refreshed.ok) {
+          const pair = await refreshed.json();
+          response = await fetch("/v1/auth/logout", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pair.access_token}` },
+            signal: controller.signal,
+          });
+        }
+      }
+      revoked = response.status === 204;
     } catch {
-      if (showMessage) toast("Could not confirm server logout. Your session is still active; please retry.");
-      return false;
+      revoked = false;
     } finally {
       window.clearTimeout(timeout);
     }
-    if (state.authGeneration !== generation) return false;
   }
-  state.authGeneration += 1;
-  state.refreshPromise = null;
+  if (state.authGeneration !== generation) return false;
   state.token = null;
   state.refreshToken = null;
   state.inviteTokens = {};
   state.workspaceGeneration += 1;
+  state.workspaceId = null;
+  state.workspaceRole = "member";
   sessionStorage.removeItem("timez_token");
   sessionStorage.removeItem("timez_refresh_token");
-  state.workspaceId = null;
   showAuth();
-  if (showMessage) toast("Signed out; server revocation confirmed");
-  return true;
+  if (showMessage) {
+    toast(revoked
+      ? "Signed out; server session revoked."
+      : "Signed out locally. Server revocation could not be confirmed; the session may remain active until it expires.");
+  }
+  return revoked;
 }
 
 function setAuthMode(register) {
@@ -205,7 +228,10 @@ async function loadWorkspace() {
 }
 
 async function loadProjects() {
-  state.projects = await api(`/v1/workspaces/${state.workspaceId}/projects`);
+  const workspaceId = state.workspaceId;
+  const generation = state.workspaceGeneration;
+  state.projects = await api(`/v1/workspaces/${workspaceId}/projects`);
+  if (state.workspaceId !== workspaceId || state.workspaceGeneration !== generation) return;
   $("metric-projects").textContent = state.projects.length;
   $("project-count").textContent = state.projects.length;
   const list = $("project-list");
@@ -215,6 +241,7 @@ async function loadProjects() {
   if (!state.projects.length) {
     list.textContent = "Create a project to start forecasting.";
     clearForecasts();
+    applyRoleControls();
     return;
   }
   state.projects.forEach((project) => {
@@ -237,6 +264,7 @@ async function loadProjects() {
   state.projectId = state.projects[0].id;
   forecastProject.value = state.projectId;
   await loadForecasts();
+  applyRoleControls();
 }
 
 function clearForecasts() {
@@ -263,6 +291,7 @@ async function selectProject(projectId) {
   state.projectId = projectId;
   $("forecast-project").value = projectId;
   await loadForecasts();
+  applyRoleControls();
 }
 
 async function loadForecasts() {
@@ -534,7 +563,10 @@ async function loadTeam() {
 
 
 async function refreshAll() {
-  if (!state.workspaceId) return;
+  if (!state.workspaceId) {
+    await loadWorkspaces();
+    return;
+  }
   await loadProjects();
   await Promise.all([loadCalibration(), loadAudit(), loadTeam()]);
   toast("Workspace data refreshed");
@@ -720,6 +752,7 @@ document.querySelectorAll(".nav-item").forEach((link) => {
 });
 
 async function boot() {
+  const generation = state.authGeneration;
   try {
     const me = await api("/v1/me");
     state.user = me;
@@ -727,7 +760,9 @@ async function boot() {
     $("user-avatar").textContent = me.email.slice(0, 1).toUpperCase();
     showApp();
     await loadWorkspaces();
+    if (generation !== state.authGeneration) return;
   } catch (error) {
+    if (generation !== state.authGeneration) return;
     if (!state.token || error.status === 401) {
       if (state.token) signOut(false, false);
       showAuth();
