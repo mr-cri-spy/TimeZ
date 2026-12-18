@@ -380,6 +380,14 @@ def _email_link(token: str, action: str) -> str:
 def _email_action_allowed(
     db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
 ) -> bool:
+    dialect = db.get_bind().dialect.name
+    if dialect == "sqlite":
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    elif dialect == "postgresql":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"timez-email-action-ip:{ip_hash}"},
+        )
     cutoff = now - timedelta(hours=1)
     pair_count = db.scalar(select(func.count(SecurityEvent.id)).where(
         SecurityEvent.event_type == purpose,
