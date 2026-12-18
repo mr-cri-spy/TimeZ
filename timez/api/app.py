@@ -382,7 +382,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             try:
                 oversized = int(content_length) > 1_048_576
             except ValueError:
-                response = JSONResponse(status_code=400, content={"detail": "Invalid content length"})
+                response = JSONResponse(
+                    status_code=400, content={"detail": "Invalid content length"}
+                )
             else:
                 response = (
                     JSONResponse(status_code=413, content={"detail": "Request body exceeds 1 MiB"})
