@@ -375,6 +375,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         started = perf_counter()
         request_id = uuid.uuid4().hex
         request.state.request_id = request_id
+        logger.disabled = False
+        logger.setLevel(logging.INFO)
         content_length = request.headers.get("content-length")
         if content_length:
             try:
