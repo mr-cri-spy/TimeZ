@@ -592,6 +592,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             and os.getenv("TIMEZ_SMTP_STARTTLS", "1") != "1"
         ):
             raise RuntimeError("Production email delivery requires SMTP TLS")
+        mfa_key = os.getenv("TIMEZ_MFA_ENCRYPTION_KEY")
+        if not mfa_key:
+            raise RuntimeError("Production requires TIMEZ_MFA_ENCRYPTION_KEY")
+        try:
+            Fernet(mfa_key.encode("ascii"))
+        except (ValueError, UnicodeEncodeError):
+            raise RuntimeError("TIMEZ_MFA_ENCRYPTION_KEY must be a valid Fernet key") from None
     auto_schema = create_schema if create_schema is not None else not production
     is_sqlite_memory = url in {"sqlite://", "sqlite:///:memory:"}
     sqlite_file = None
