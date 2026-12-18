@@ -16,6 +16,7 @@ const state = {
   forecastId: null,
   draftTasks: [],
   registerMode: false,
+  resetToken: null,
 };
 
 function toast(message) {
@@ -164,10 +165,16 @@ async function signOut(showMessage = true, revoke = true) {
 
 function setAuthMode(register) {
   state.registerMode = register;
+  state.resetToken = null;
+  $("auth-form").classList.remove("hidden");
+  $("reset-password-form").classList.add("hidden");
+  $("auth-switch-row").classList.remove("hidden");
+  $("auth-links").classList.remove("hidden");
   $("auth-submit").textContent = register ? "Create account" : "Sign in";
   $("auth-switch-copy").textContent = register ? "Already have an account?" : "New to TimeZ?";
   $("auth-switch").textContent = register ? "Sign in" : "Create account";
   $("auth-password").autocomplete = register ? "new-password" : "current-password";
+  $("auth-forgot").classList.toggle("hidden", register);
 }
 
 function option(select, value, label) {
@@ -652,7 +659,15 @@ $("auth-form").addEventListener("submit", async (event) => {
   const password = $("auth-password").value;
   try {
     if (state.registerMode) {
-      await api("/v1/auth/register", { method: "POST", body: { email, password } });
+      const registration = await api("/v1/auth/register", {
+        method: "POST", body: { email, password },
+      });
+      if (!registration.email_verified) {
+        setAuthMode(false);
+        $("auth-info").textContent =
+          "Account created. Check your inbox for the verification link before signing in.";
+        return;
+      }
     }
     const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
     state.authGeneration += 1;
@@ -668,6 +683,76 @@ $("auth-form").addEventListener("submit", async (event) => {
 });
 
 $("auth-switch").addEventListener("click", () => setAuthMode(!state.registerMode));
+$("auth-forgot").addEventListener("click", async () => {
+  setError("auth-error");
+  const email = $("auth-email").value.trim();
+  if (!email) {
+    setError("auth-error", "Enter your email address first.");
+    return;
+  }
+  try {
+    await api("/v1/auth/forgot-password", { method: "POST", body: { email } });
+    $("auth-info").textContent =
+      "If that account exists, password reset instructions will be sent to its email address.";
+  } catch {
+    $("auth-info").textContent =
+      "If that account exists, password reset instructions will be sent to its email address.";
+  }
+});
+$("auth-resend").addEventListener("click", async () => {
+  setError("auth-error");
+  const email = $("auth-email").value.trim();
+  if (!email) {
+    setError("auth-error", "Enter your email address first.");
+    return;
+  }
+  try {
+    await api("/v1/auth/resend-verification", { method: "POST", body: { email } });
+  } catch {}
+  $("auth-info").textContent =
+    "If that account needs verification, a new link will be sent to its email address.";
+});
+$("reset-password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("auth-error");
+  try {
+    await api("/v1/auth/reset-password", {
+      method: "POST",
+      body: { token: state.resetToken, password: $("reset-password").value },
+    });
+    $("reset-password").value = "";
+    setAuthMode(false);
+    $("auth-info").textContent = "Password updated. Sign in with your new password.";
+  } catch (error) {
+    setError("auth-error", error.message);
+  }
+});
+async function handleAuthLink() {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const verifyToken = params.get("verify_email");
+  const resetToken = params.get("reset_password");
+  if (!verifyToken && !resetToken) return;
+  window.history.replaceState({}, "", window.location.pathname + window.location.search);
+  showAuth();
+  if (verifyToken) {
+    try {
+      await api("/v1/auth/verify-email", {
+        method: "POST", body: { token: verifyToken },
+      });
+      $("auth-info").textContent = "Email verified. You can now sign in.";
+    } catch (error) {
+      setError("auth-error", error.message);
+    }
+    return;
+  }
+  state.resetToken = resetToken;
+  $("auth-form").classList.add("hidden");
+  $("auth-switch-row").classList.add("hidden");
+  $("auth-links").classList.add("hidden");
+  $("reset-password-form").classList.remove("hidden");
+  $("auth-info").textContent = "Choose a new password. This reset link can only be used once.";
+}
+
 $("logout").addEventListener("click", () => signOut());
 $("workspace-select").addEventListener("change", async () => {
   try { await loadWorkspace(); } catch (error) { toast(error.message); }
@@ -877,6 +962,7 @@ async function boot() {
 }
 
 setAuthMode(false);
+handleAuthLink();
 renderDraftTasks();
 if (state.token) boot();
 else showAuth();
