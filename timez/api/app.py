@@ -526,6 +526,113 @@ def _record_security_event(
     ))
 
 
+def _encrypt_mfa_secret(cipher: Fernet, secret: str) -> str:
+    return cipher.encrypt(secret.encode("ascii")).decode("ascii")
+
+
+def _decrypt_mfa_secret(request: Request, encrypted: str) -> str:
+    try:
+        return request.app.state.mfa_cipher.decrypt(encrypted.encode("ascii")).decode("ascii")
+    except (InvalidToken, UnicodeDecodeError, ValueError):
+        raise HTTPException(
+            status_code=503, detail="MFA secret cannot be decrypted; contact the administrator"
+        ) from None
+
+
+def _new_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_code(secret: str, counter: int) -> str:
+    padded = secret.upper() + "=" * ((8 - len(secret) % 8) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return f"{binary % 1_000_000:06d}"
+
+
+def _matching_totp_step(secret: str, code: str, now: datetime) -> int | None:
+    candidate = code.strip()
+    if len(candidate) != 6 or not candidate.isdigit():
+        return None
+    current_step = int(now.timestamp()) // 30
+    for step in (current_step, current_step - 1, current_step + 1):
+        if step >= 0 and secrets.compare_digest(_totp_code(secret, step), candidate):
+            return step
+    return None
+
+
+def _consume_totp_step(db: Session, user: User, step: int) -> bool:
+    consumed = db.execute(update(User).where(
+        User.id == user.id,
+        or_(User.mfa_last_used_step.is_(None), User.mfa_last_used_step < step),
+    ).values(mfa_last_used_step=step).execution_options(synchronize_session=False))
+    if consumed.rowcount != 1:
+        return False
+    user.mfa_last_used_step = step
+    return True
+
+
+def _normalize_recovery_code(code: str) -> str:
+    return code.replace("-", "").replace(" ", "").strip().upper()
+
+
+def _consume_recovery_code(db: Session, user_id: str, code: str, now: datetime) -> bool:
+    normalized = _normalize_recovery_code(code)
+    if len(normalized) != 12 or any(char not in "0123456789ABCDEF" for char in normalized):
+        return False
+    code_hash = hashlib.sha256(normalized.encode("ascii")).hexdigest()
+    consumed = db.execute(update(MfaRecoveryCode).where(
+        MfaRecoveryCode.user_id == user_id,
+        MfaRecoveryCode.code_hash == code_hash,
+        MfaRecoveryCode.used_at.is_(None),
+    ).values(used_at=now).execution_options(synchronize_session=False))
+    return consumed.rowcount == 1
+
+
+def _verify_mfa_proof(
+    request: Request, db: Session, user: User, code: str, now: datetime,
+) -> bool:
+    if user.mfa_enabled_at is None or not user.mfa_secret_encrypted:
+        return False
+    secret = _decrypt_mfa_secret(request, user.mfa_secret_encrypted)
+    step = _matching_totp_step(secret, code, now)
+    if step is not None:
+        return _consume_totp_step(db, user, step)
+    return _consume_recovery_code(db, user.id, code, now)
+
+
+def _generate_recovery_codes(db: Session, user_id: str) -> list[str]:
+    db.execute(delete(MfaRecoveryCode).where(
+        MfaRecoveryCode.user_id == user_id,
+    ).execution_options(synchronize_session=False))
+    display_codes: list[str] = []
+    for _ in range(10):
+        raw = secrets.token_hex(6).upper()
+        display_codes.append(f"{raw[:4]}-{raw[4:8]}-{raw[8:]}")
+        db.add(MfaRecoveryCode(
+            id=str(uuid.uuid4()), user_id=user_id,
+            code_hash=hashlib.sha256(raw.encode("ascii")).hexdigest(),
+        ))
+    return display_codes
+
+
+def _mfa_proof_allowed(db: Session, user_id: str, now: datetime) -> bool:
+    failures = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.user_id == user_id,
+        SecurityEvent.event_type == "mfa.proof_failed",
+        SecurityEvent.created_at >= now - timedelta(minutes=15),
+    )) or 0
+    return failures < 5
+
+
+def _record_mfa_failure(db: Session, user_id: str, action: str) -> None:
+    _record_security_event(
+        db, "mfa.proof_failed", user_id=user_id, details={"action": action},
+    )
+
+
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
     db.add(AuditEvent(
