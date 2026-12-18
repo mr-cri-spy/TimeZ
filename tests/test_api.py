@@ -4,7 +4,7 @@ import logging
 import pytest
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 
 import timez.api.app as api_module
 from timez.api.app import create_app
