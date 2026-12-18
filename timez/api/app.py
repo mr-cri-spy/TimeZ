@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -8,17 +9,19 @@ import os
 import secrets
 import smtplib
 import ssl
+import struct
 import uuid
 from dataclasses import asdict
 from email.message import EmailMessage
 from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from time import perf_counter
+from time import perf_counter, time
 from typing import Annotated
 from urllib.parse import quote, urlsplit
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -36,7 +39,8 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    EmailActionToken, Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
+    EmailActionToken, MfaChallenge, MfaRecoveryCode, Project, RefreshToken,
+    SecurityEvent, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -91,6 +95,32 @@ class TokenOutput(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     refresh_expires_in: int
+
+
+class LoginOutput(BaseModel):
+    access_token: str | None = None
+    refresh_token: str | None = None
+    token_type: str = "bearer"
+    expires_in: int | None = None
+    refresh_expires_in: int | None = None
+    mfa_required: bool = False
+    challenge_token: str | None = None
+
+
+class MfaVerifyInput(BaseModel):
+    challenge_token: str = Field(min_length=1, max_length=2048)
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+    recovery_code: str | None = Field(default=None, min_length=8, max_length=32)
+
+
+class MfaConfirmInput(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class MfaDisableInput(BaseModel):
+    password: str = Field(min_length=12, max_length=128)
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+    recovery_code: str | None = Field(default=None, min_length=8, max_length=32)
 
 
 class RefreshInput(BaseModel):
@@ -407,6 +437,58 @@ def _email_action_allowed(
         SecurityEvent.created_at >= cutoff,
     )) or 0
     return pair_count < 3 and subject_count < 5 and ip_count < 30
+
+
+def _mfa_fernet(request: Request) -> Fernet:
+    configured = os.getenv("TIMEZ_MFA_ENCRYPTION_KEY")
+    if configured:
+        return Fernet(configured.encode("ascii"))
+    if os.getenv("TIMEZ_ENV") == "production":
+        raise RuntimeError("Production requires TIMEZ_MFA_ENCRYPTION_KEY")
+    derived = hashlib.sha256(
+        (_secret(request) + ":timez-mfa-development-key").encode("utf-8")
+    ).digest()
+    return Fernet(base64.urlsafe_b64encode(derived))
+
+
+def _totp_code(secret: str, timestamp: float | None = None) -> str:
+    padded = secret + ("=" * ((8 - len(secret) % 8) % 8))
+    key = base64.b32decode(padded, casefold=True)
+    counter = int((time() if timestamp is None else timestamp) // 30)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    number = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return f"{number % 1_000_000:06d}"
+
+
+def _verify_totp(secret: str, code: str) -> bool:
+    if not code.isdigit() or len(code) != 6:
+        return False
+    current = time()
+    return any(
+        hmac.compare_digest(_totp_code(secret, current + offset * 30), code)
+        for offset in (-1, 0, 1)
+    )
+
+
+def _normalise_recovery_code(value: str) -> str:
+    return "".join(character for character in value.upper() if character.isalnum())
+
+
+def _new_mfa_challenge(
+    db: Session, user_id: str, secret: str,
+) -> str:
+    now = datetime.now(timezone.utc)
+    jti = secrets.token_urlsafe(32)
+    token = jwt.encode({
+        "sub": user_id, "purpose": "mfa_challenge", "jti": jti,
+        "iat": now, "exp": now + timedelta(minutes=5), "iss": "timez-api",
+    }, secret, algorithm="HS256")
+    db.add(MfaChallenge(
+        id=str(uuid.uuid4()), user_id=user_id, token_hash=_hash_token(jti),
+        expires_at=now + timedelta(minutes=5),
+    ))
+    return token
 
 
 def _record_security_event(
