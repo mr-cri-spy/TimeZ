@@ -52,6 +52,7 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - GET /v1/me
 - POST /v1/workspaces and GET /v1/workspaces
 - POST /v1/workspaces/{workspace_id}/invites and GET .../invites
+- POST /v1/workspaces/{workspace_id}/invites/{invite_id}/resend
 - POST /v1/invites/accept
 - GET /v1/workspaces/{workspace_id}/members
 - PATCH /v1/workspaces/{workspace_id}/members/{member_user_id}
