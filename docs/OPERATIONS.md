@@ -6,7 +6,7 @@ This runbook describes operational controls for the optional hosted API. It is n
 
 1. Build and scan the immutable API image from the exact Git commit being released.
 2. Provision managed PostgreSQL and take a verified pre-release backup.
-3. Configure the environment variables below using the hosting provider's secret manager. Never place credentials in image layers, source control, deployment logs, or dashboard settings visible to end users.
+3. Configure the environment variables below using the hosting provider's secret manager. SMTP credentials must be stored as secrets and delivery must use TLS. Never place credentials in image layers, source control, deployment logs, or dashboard settings visible to end users.
 4. Run `alembic upgrade head` exactly once as a release/migration job against the target database. Do not run migrations concurrently from every application replica.
 5. Deploy the API image with at least one healthy instance.
 6. Verify `GET /health` returns 200 and `GET /ready` returns 200 through the public ingress.
