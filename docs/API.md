@@ -1,4 +1,4 @@
-# Hosted API and dashboard (v0.12 verified-email and recovery preview)
+# Hosted API and dashboard (v0.14 MFA security preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -18,12 +18,13 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
 - Forecast-linked actual effort capture and workspace calibration metrics. Calibration uses the latest actual record per forecast/task so corrections do not double-count samples.
-- A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, team invitations, member roles, and the owner/admin audit trail.
+- Optional RFC 6238 TOTP MFA with encrypted secrets, one-step replay prevention, hashed single-use recovery codes, password re-authentication for setup/disable/rotation, and a five-failure/15-minute proof throttle.
+- A responsive browser dashboard for workspaces, projects, forecasts, execution actuals, calibration, team invitations, member roles, MFA enrollment, and the owner/admin audit trail.
 - Alembic-managed schema migration and a production Dockerfile.
 
 ## Local development
 
-Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, set TIMEZ_JWT_SECRET to a random secret of at least 32 characters, set TIMEZ_ALLOWED_HOSTS to a comma-separated allowlist containing every public hostname and `localhost` (the container health check uses `Host: localhost`), set TIMEZ_TRUSTED_PROXY_IPS to the actual reverse-proxy source IPs/CIDRs (never trust arbitrary forwarded headers), set TIMEZ_PUBLIC_URL to the public HTTPS origin (its hostname must be in TIMEZ_ALLOWED_HOSTS), configure TIMEZ_SMTP_HOST, TIMEZ_SMTP_PORT, TIMEZ_SMTP_FROM and optional SMTP credentials, and enable TIMEZ_SMTP_STARTTLS=1 or TIMEZ_SMTP_USE_SSL=1. Run alembic upgrade head once as a release job before starting the service. Set TIMEZ_ENABLE_HSTS=1 only when TLS is terminated correctly in front of the service. Production startup does not create tables automatically.
+Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value of at least 32 characters, then run uvicorn timez.api.app:app --reload. Development mode creates tables automatically. The default local API database is ~/.timez/api.sqlite3 with owner-only directory and file permissions. For production, set TIMEZ_ENV=production, set TIMEZ_API_DATABASE_URL to a PostgreSQL URL using the postgresql+psycopg:// driver, set TIMEZ_JWT_SECRET to a random secret of at least 32 characters, set TIMEZ_MFA_ENCRYPTION_KEY to a dedicated Fernet key (generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`), set TIMEZ_ALLOWED_HOSTS to a comma-separated allowlist containing every public hostname and `localhost` (the container health check uses `Host: localhost`), set TIMEZ_TRUSTED_PROXY_IPS to the actual reverse-proxy source IPs/CIDRs (never trust arbitrary forwarded headers), set TIMEZ_PUBLIC_URL to the public HTTPS origin (its hostname must be in TIMEZ_ALLOWED_HOSTS), configure TIMEZ_SMTP_HOST, TIMEZ_SMTP_PORT, TIMEZ_SMTP_FROM and optional SMTP credentials, and enable TIMEZ_SMTP_STARTTLS=1 or TIMEZ_SMTP_USE_SSL=1. Run alembic upgrade head once as a release job before starting the service. Set TIMEZ_ENABLE_HSTS=1 only when TLS is terminated correctly in front of the service. Production startup does not create tables automatically.
 
 ## Endpoints
 
@@ -39,6 +40,10 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - POST /v1/auth/cookie/login
 - POST /v1/auth/cookie/refresh
 - POST /v1/auth/cookie/logout
+- POST /v1/me/mfa/enroll
+- POST /v1/me/mfa/enable
+- POST /v1/me/mfa/recovery-codes
+- POST /v1/me/mfa/disable
 - POST /v1/auth/logout
 - POST /v1/auth/logout-all
 - GET /v1/me/sessions
@@ -69,4 +74,4 @@ See [OPERATIONS.md](OPERATIONS.md) for deployment checks, SMTP setup, backup/res
 
 The dashboard uses same-origin HttpOnly access and refresh cookies with SameSite=Strict; production cookies are Secure. Mutating cookie-authenticated requests require a matching double-submit CSRF cookie/header and a same-origin Origin header. Refresh cookies are scoped to /v1/auth/cookie and rotate through the cookie refresh endpoint; dashboard refreshes are coordinated across tabs with the Web Locks API where supported. Bearer-token endpoints remain available for MCP and external API clients. This reduces JavaScript token exposure but is not a substitute for independent browser security review.
 
-This is a foundation, not a production certification. It currently has no MFA, invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing beyond the user-visible event subset, or independent penetration test. Production email verification and password recovery are available only after the deployer configures a valid HTTPS public origin and SMTP delivery over TLS. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
+This is a foundation, not a production certification. It currently has no invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing beyond the user-visible event subset, or independent penetration test. Production email verification and password recovery are available only after the deployer configures a valid HTTPS public origin and SMTP delivery over TLS. TOTP secrets are encrypted at rest using TIMEZ_MFA_ENCRYPTION_KEY; losing this key without re-encrypting stored secrets prevents affected users from authenticating with MFA. Recovery codes are shown only once and should be stored offline. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.
