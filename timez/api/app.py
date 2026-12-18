@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -209,6 +210,10 @@ def _as_utc(value: datetime) -> datetime:
 
 def _hash_token(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _privacy_hash(value: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _remaining_seconds(deadline: datetime, now: datetime) -> int:
@@ -509,8 +514,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
         email = str(data.email).lower()
         client_ip = request.client.host if request.client else "unknown"
-        subject_hash = _hash_token(email)
-        ip_hash = _hash_token(client_ip)
+        privacy_secret = _secret(request)
+        subject_hash = _privacy_hash(email, privacy_secret)
+        ip_hash = _privacy_hash(client_ip, privacy_secret)
         now = datetime.now(timezone.utc)
         dialect = db.get_bind().dialect.name
         if dialect == "sqlite":
