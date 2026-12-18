@@ -166,6 +166,40 @@
             <div id="security-event-list" class="security-list empty-state">Loading activity…</div>
           </div>
         </div>
+        <div class="mfa-panel">
+          <div class="mfa-heading"><div><h4>Multi-factor authentication</h4><p class="muted">Protect sign-ins with an authenticator app and one-time recovery codes.</p></div><span id="mfa-status" class="pill subtle">Disabled</span></div>
+          <button id="mfa-enroll" class="secondary">Set up authenticator</button>
+          <div id="mfa-enrollment" class="mfa-enrollment hidden">
+            <p class="muted">Add this account to your authenticator app using the setup key or open the authenticator link.</p>
+            <label class="field-label">Manual setup key<code id="mfa-secret" class="mfa-secret"></code></label>
+            <a id="mfa-otpauth-link" class="text-button" href="#">Open authenticator app</a>
+            <form id="mfa-confirm-form" class="mfa-form">
+              <label class="field-label">Authenticator code<input id="mfa-confirm-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+              <label class="field-label">Confirm password<input id="mfa-confirm-password" type="password" autocomplete="current-password" required></label>
+              <button class="primary" type="submit">Enable MFA</button>
+            </form>
+          </div>
+          <div id="mfa-recovery-codes" class="mfa-recovery hidden">
+            <p class="warning-text">Save these recovery codes somewhere secure. They are shown only once and each can be used once.</p>
+            <div id="mfa-recovery-list" class="mfa-recovery-list"></div>
+            <button id="mfa-copy-recovery" class="secondary" type="button">Copy recovery codes</button>
+          </div>
+          <div class="mfa-management">
+            <form id="mfa-recovery-form" class="mfa-form hidden">
+              <h5>Replace recovery codes</h5>
+              <label class="field-label">Password<input id="mfa-recovery-password" type="password" autocomplete="current-password" required></label>
+              <label class="field-label">Authenticator or recovery code<input id="mfa-recovery-proof" autocomplete="one-time-code" required></label>
+              <button class="secondary" type="submit">Generate new recovery codes</button>
+            </form>
+            <form id="mfa-disable-form" class="mfa-form hidden">
+              <h5>Disable MFA</h5>
+              <label class="field-label">Password<input id="mfa-disable-password" type="password" autocomplete="current-password" required></label>
+              <label class="field-label">Authenticator or recovery code<input id="mfa-disable-proof" autocomplete="one-time-code" required></label>
+              <button class="danger" type="submit">Disable MFA</button>
+            </form>
+          </div>
+          <p id="mfa-error" class="error" role="alert"></p>
+        </div>
         <p id="security-error" class="error" role="alert"></p>
       </section>
 
