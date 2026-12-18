@@ -540,9 +540,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             LoginAttempt.created_at >= cutoff,
         )) or 0
         if pair_attempts >= 5 or ip_attempts >= 30:
+            throttled_user_id = db.scalar(select(User.id).where(User.email == email))
             _record_security_event(
-                db, "login.throttled", subject_hash=subject_hash, ip_hash=ip_hash,
-                details={"pair_attempts": pair_attempts, "ip_attempts": ip_attempts},
+                db, "login.throttled", user_id=throttled_user_id,
+                subject_hash=subject_hash, ip_hash=ip_hash,
+                details={"reason": "rate_limit"},
             )
             db.commit()
             raise HTTPException(
@@ -735,6 +737,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         user: Annotated[User, Depends(_current_user)],
         db: Annotated[Session, Depends(_session)],
     ):
+        db.execute(delete(SecurityEvent).where(
+            SecurityEvent.created_at < datetime.now(timezone.utc) - timedelta(days=180)
+        ).execution_options(synchronize_session=False))
+        db.commit()
         rows = db.scalars(
             select(SecurityEvent)
             .where(SecurityEvent.user_id == user.id)
