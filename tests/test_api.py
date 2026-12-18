@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
+import timez.api.app as api_module
 from timez.api.app import create_app
 from timez.api.models import Membership, SecurityEvent, User, WorkspaceInvite
 
@@ -699,3 +700,98 @@ def test_session_center_is_user_scoped(tmp_path):
         assert {item["event_type"] for item in second_events} == expected_events
         assert client.post("/v1/auth/logout-all", headers=first).status_code == 204
         assert client.get("/v1/me", headers=second).status_code == 200
+
+
+def test_production_email_verification_and_password_recovery(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'email-flow.db'}", jwt_secret=SECRET)
+    sent = []
+
+    def fake_send(recipient, subject, body):
+        sent.append((recipient, subject, body))
+
+    monkeypatch.setattr(api_module, "_send_email", fake_send)
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv("TIMEZ_PUBLIC_URL", "https://timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_FROM", "TimeZ <no-reply@example.test>")
+
+    with TestClient(app) as client:
+        registered = client.post(
+            "/v1/auth/register",
+            json={"email": "verified@example.com", "password": "a-very-long-test-password"},
+        )
+        assert registered.status_code == 201
+        assert registered.json()["email_verified"] is False
+        assert len(sent) == 1
+        verify_token = sent[-1][2].rsplit("#verify_email=", 1)[1].strip()
+        blocked = client.post(
+            "/v1/auth/token",
+            json={"email": "verified@example.com", "password": "a-very-long-test-password"},
+        )
+        assert blocked.status_code == 401
+        verified = client.post("/v1/auth/verify-email", json={"token": verify_token})
+        assert verified.status_code == 200
+        assert verified.json()["email_verified"] is True
+        assert client.post(
+            "/v1/auth/verify-email", json={"token": verify_token}
+        ).status_code == 400
+
+        login = client.post(
+            "/v1/auth/token",
+            json={"email": "verified@example.com", "password": "a-very-long-test-password"},
+        )
+        assert login.status_code == 200
+        old_pair = login.json()
+        reset_requested = client.post(
+            "/v1/auth/forgot-password", json={"email": "verified@example.com"}
+        )
+        assert reset_requested.status_code == 202
+        reset_token = sent[-1][2].rsplit("#reset_password=", 1)[1].strip()
+        reset = client.post(
+            "/v1/auth/reset-password",
+            json={"token": reset_token, "password": "a-new-long-test-password"},
+        )
+        assert reset.status_code == 204
+        old_headers = {"Authorization": f"Bearer {old_pair['access_token']}"}
+        assert client.get("/v1/me", headers=old_headers).status_code == 401
+        assert client.post(
+            "/v1/auth/refresh", json={"refresh_token": old_pair["refresh_token"]}
+        ).status_code == 401
+        assert client.post(
+            "/v1/auth/token",
+            json={"email": "verified@example.com", "password": "a-very-long-test-password"},
+        ).status_code == 401
+        new_login = client.post(
+            "/v1/auth/token",
+            json={"email": "verified@example.com", "password": "a-new-long-test-password"},
+        )
+        assert new_login.status_code == 200
+        headers = {"Authorization": f"Bearer {new_login.json()['access_token']}"}
+        events = client.get("/v1/me/security-events", headers=headers).json()
+        event_types = {item["event_type"] for item in events}
+        assert {"email.verified", "password_reset.completed"} <= event_types
+
+
+def test_email_recovery_responses_do_not_disclose_account_existence(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'recovery-enumeration.db'}", jwt_secret=SECRET)
+    sent = []
+    monkeypatch.setattr(api_module, "_send_email", lambda *args: sent.append(args))
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv("TIMEZ_PUBLIC_URL", "https://timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_FROM", "TimeZ <no-reply@example.test>")
+    with TestClient(app) as client:
+        existing = client.post(
+            "/v1/auth/register",
+            json={"email": "known@example.com", "password": "a-very-long-test-password"},
+        )
+        assert existing.status_code == 201
+        existing_response = client.post(
+            "/v1/auth/forgot-password", json={"email": "known@example.com"}
+        )
+        unknown_response = client.post(
+            "/v1/auth/forgot-password", json={"email": "unknown@example.com"}
+        )
+        assert existing_response.status_code == unknown_response.status_code == 202
+        assert existing_response.json() == unknown_response.json() == {"status": "accepted"}
+        assert len(sent) == 2
