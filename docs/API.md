@@ -1,4 +1,4 @@
-# Hosted API and dashboard (v0.9 security preview)
+# Hosted API and dashboard (v0.10 operational-readiness preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -10,6 +10,8 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Workspace membership checks and owner/admin/member authorization on workspace-scoped actions.
 - Seven-day workspace invites, role changes, member removal, and hashed invite-token storage. Invite tokens are returned once for the owner/admin to deliver through their own channel; email delivery is not configured.
 - Security headers, a 1 MiB Content-Length request limit, and production trusted-host validation.
+- Liveness (`/health`) and database readiness (`/ready`) probes.
+- Per-request correlation IDs (`X-Request-ID`) and structured JSON request logs containing route templates, status, and duration without request bodies, query strings, or credentials.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
@@ -23,7 +25,8 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 
 ## Endpoints
 
-- GET /health
+- GET /health (liveness)
+- GET /ready (database readiness)
 - POST /v1/auth/register
 - POST /v1/auth/token
 - POST /v1/auth/refresh
@@ -42,6 +45,12 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - GET /v1/workspaces/{workspace_id}/calibration
 - GET / serves the dashboard when the dashboard assets are present
 - POST /v1/workspaces/{workspace_id}/projects/{project_id}/forecasts and GET .../forecasts
+
+## Operational observability
+
+Every response includes a server-generated `X-Request-ID`. The API emits structured JSON request records with the correlation ID, HTTP method, matched route template, status code, and duration. Request bodies, query strings, authorization headers, passwords, tokens, and raw client IP addresses are intentionally excluded. `/health` is a liveness probe and does not depend on the database; `/ready` executes a lightweight database query and returns HTTP 503 when the database cannot be reached.
+
+See [OPERATIONS.md](OPERATIONS.md) for deployment checks, backup/restore procedures, and incident handling.
 
 ## Important limits before public production
 

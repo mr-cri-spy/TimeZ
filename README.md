@@ -42,11 +42,11 @@ python scripts/run_calibration_benchmark.py
 - `manage_project_retention` — preview or delete old records for one project.
 - `delete_project_history` — permanently delete all local records for one project with explicit confirmation.
 
-See [Plugin setup and security notes](docs/PLUGIN.md).
+See [Plugin setup and security notes](docs/PLUGIN.md). For hosted deployment operations, see [the operations runbook](docs/OPERATIONS.md).
 
 ## Optional hosted API
 
-TimeZ also includes an optional FastAPI service for authenticated users, workspace-scoped projects and forecasts, forecast-linked actuals, descriptive calibration, workspace roles and invites, revocable sessions, login throttling, a security-header layer, and a responsive browser dashboard. Install with `python -m pip install -e ".[api]"`. See [Hosted API setup, migrations, endpoints, and production limits](docs/API.md). The hosted API uses a separate database from the local MCP store.
+TimeZ also includes an optional FastAPI service for authenticated users, workspace-scoped projects and forecasts, forecast-linked actuals, descriptive calibration, workspace roles and invites, revocable sessions, login throttling, a security-header layer, and a responsive browser dashboard, database readiness checks, and structured request observability. Install with `python -m pip install -e ".[api]"`. See [Hosted API setup, migrations, endpoints, and production limits](docs/API.md) and the [hosted operations runbook](docs/OPERATIONS.md). The hosted API uses a separate database from the local MCP store.
 
 ## Data and maturity
 

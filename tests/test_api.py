@@ -1,3 +1,6 @@
+import io
+import json
+import logging
 import pytest
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
@@ -549,3 +552,57 @@ def test_expired_invite_is_revoked_before_reissue(tmp_path):
         with client.app.state.session_factory() as db:
             previous = db.get(WorkspaceInvite, first.json()["id"])
             assert previous.revoked_at is not None
+
+
+def test_readiness_request_ids_and_structured_request_logs(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'ready.db'}", jwt_secret=SECRET)
+    logger = logging.getLogger("timez.api")
+    capture = io.StringIO()
+    handler = logging.StreamHandler(capture)
+    logger.addHandler(handler)
+    try:
+        with TestClient(app) as client:
+            ready = client.get("/ready")
+            assert ready.status_code == 200
+            assert ready.json()["status"] == "ready"
+            request_id = ready.headers["x-request-id"]
+            assert len(request_id) == 32
+            assert ready.headers["x-content-type-options"] == "nosniff"
+            records = [json.loads(line) for line in capture.getvalue().splitlines() if line]
+            record = next(item for item in records if item["request_id"] == request_id)
+            assert record["event"] == "http.request"
+            assert record["route"] == "/ready"
+            assert record["status_code"] == 200
+            assert record["duration_ms"] >= 0
+    finally:
+        logger.removeHandler(handler)
+
+def test_readiness_returns_503_when_database_is_unavailable(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'not-ready.db'}", jwt_secret=SECRET)
+    with TestClient(app) as client:
+        def unavailable():
+            raise RuntimeError("database credentials must not leak")
+
+        monkeypatch.setattr(app.state.engine, "connect", unavailable)
+        response = client.get("/ready")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Service is not ready"}
+        assert response.headers["x-request-id"]
+        assert response.headers["x-frame-options"] == "DENY"
+        assert client.get("/health").status_code == 200
+
+
+def test_unhandled_api_errors_return_generic_body_and_request_id(tmp_path):
+    app = create_app(f"sqlite:///{tmp_path / 'errors.db'}", jwt_secret=SECRET)
+
+    def crash():
+        raise RuntimeError("private database connection details")
+
+    app.add_api_route("/test-crash", crash, methods=["GET"])
+    app.router.routes.insert(0, app.router.routes.pop())
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/test-crash")
+        assert response.status_code == 500
+        assert response.json() == {"detail": "Internal server error"}
+        assert response.headers["x-request-id"]
+        assert response.headers["x-content-type-options"] == "nosniff"
