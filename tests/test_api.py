@@ -1,5 +1,7 @@
-import pytest
-from datetime import datetime, timedelta, timezone
+import json
+import logging
+from datetime
+ import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
@@ -549,3 +551,37 @@ def test_expired_invite_is_revoked_before_reissue(tmp_path):
         with client.app.state.session_factory() as db:
             previous = db.get(WorkspaceInvite, first.json()["id"])
             assert previous.revoked_at is not None
+
+
+def test_readiness_request_ids_and_structured_request_logs(tmp_path, caplog):
+    app = create_app(f"sqlite:///{tmp_path / 'ready.db'}", jwt_secret=SECRET)
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="timez.api"):
+        ready = client.get("/ready")
+        assert ready.status_code == 200
+        assert ready.json()["status"] == "ready"
+        request_id = ready.headers["x-request-id"]
+        assert len(request_id) == 32
+        assert ready.headers["x-content-type-options"] == "nosniff"
+        record = next(
+            item for item in caplog.records
+            if item.name == "timez.api" and item.getMessage().find(request_id) >= 0
+        )
+        payload = json.loads(record.getMessage())
+        assert payload["event"] == "http.request"
+        assert payload["route"] == "/ready"
+        assert payload["status_code"] == 200
+        assert payload["duration_ms"] >= 0
+
+
+def test_readiness_returns_503_when_database_is_unavailable(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'not-ready.db'}", jwt_secret=SECRET)
+    with TestClient(app) as client:
+        def unavailable():
+            raise RuntimeError("database credentials must not leak")
+
+        monkeypatch.setattr(app.state.engine, "connect", unavailable)
+        response = client.get("/ready")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Service is not ready"}
+        assert response.headers["x-request-id"]
+        assert response.headers["x-frame-options"] == "DENY"
