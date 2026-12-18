@@ -27,6 +27,7 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         }
         assert "ix_email_action_tokens_user_purpose" in email_indexes
         assert "ix_email_action_tokens_expiry" in email_indexes
+        assert "uq_email_action_tokens_active" in email_indexes
         assert "ix_email_action_tokens_token_hash" in email_indexes
         indexes = {item["name"] for item in inspector.get_indexes("security_events")}
         assert "ix_security_events_user_created" in indexes
