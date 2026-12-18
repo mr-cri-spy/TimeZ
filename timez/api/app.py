@@ -1021,7 +1021,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         _record_security_event(
             db, "login.succeeded", user_id=user.id, session_id=session.id,
             subject_hash=subject_hash, ip_hash=ip_hash,
-            details={"method": "password"},
+            details={"method": "password+mfa" if user.mfa_enabled_at is not None else "password"},
         )
         token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
