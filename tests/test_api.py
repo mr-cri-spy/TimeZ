@@ -606,3 +606,61 @@ def test_unhandled_api_errors_return_generic_body_and_request_id(tmp_path):
         assert response.json() == {"detail": "Internal server error"}
         assert response.headers["x-request-id"]
         assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_session_center_lists_and_revokes_only_own_sessions(tmp_path):
+    with _client(tmp_path) as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        )
+        first = client.post(
+            "/v1/auth/token",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        second = client.post(
+            "/v1/auth/token",
+            json={"email": "sessions@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        first_headers = {"Authorization": f"Bearer {first['access_token']}"}
+        second_headers = {"Authorization": f"Bearer {second['access_token']}"}
+        listed = client.get("/v1/me/sessions", headers=first_headers)
+        assert listed.status_code == 200
+        sessions = listed.json()
+        assert len(sessions) == 2
+        current = next(item for item in sessions if item["is_current"])
+        other = next(item for item in sessions if not item["is_current"])
+        assert current["revoked_at"] is None
+        revoked = client.delete(
+            f"/v1/me/sessions/{other['id']}", headers=first_headers
+        )
+        assert revoked.status_code == 204
+        assert client.get("/v1/me", headers=second_headers).status_code == 401
+        refreshed = client.post(
+            "/v1/auth/refresh", json={"refresh_token": second["refresh_token"]}
+        )
+        assert refreshed.status_code == 401
+        events = client.get("/v1/me/security-events", headers=first_headers)
+        assert events.status_code == 200
+        event_types = {item["event_type"] for item in events.json()}
+        assert {"account.registered", "login.succeeded", "session.revoked"} <= event_types
+        assert all("ip_hash" not in item and "subject_hash" not in item for item in events.json())
+        assert client.post("/v1/auth/logout-all", headers=first_headers).status_code == 204
+        assert client.get("/v1/me", headers=first_headers).status_code == 401
+
+
+def test_failed_login_is_visible_without_exposing_identifiers(tmp_path):
+    with _client(tmp_path) as client:
+        _register_and_login(client, "security-events@example.com")
+        failed = client.post(
+            "/v1/auth/token",
+            json={"email": "security-events@example.com", "password": "wrong-password"},
+        )
+        assert failed.status_code == 401
+        headers = _register_and_login(client, "security-events@example.com")
+        events = client.get("/v1/me/security-events", headers=headers)
+        assert events.status_code == 200
+        failure = next(item for item in events.json() if item["event_type"] == "login.failed")
+        assert failure["details"] == {"reason": "invalid_credentials"}
+        assert "subject_hash" not in failure
+        assert "ip_hash" not in failure
