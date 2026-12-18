@@ -595,6 +595,7 @@ def test_unhandled_api_errors_return_generic_body_and_request_id(tmp_path):
         raise RuntimeError("private database connection details")
 
     app.add_api_route("/test-crash", crash, methods=["GET"])
+    app.router.routes.insert(0, app.router.routes.pop())
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/test-crash")
         assert response.status_code == 500
