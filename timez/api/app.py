@@ -819,13 +819,6 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).values(used_at=now).execution_options(synchronize_session=False))
         if consumed.rowcount != 1:
             raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
-        consumed = db.execute(update(EmailActionToken).where(
-            EmailActionToken.id == record.id,
-            EmailActionToken.used_at.is_(None),
-            EmailActionToken.revoked_at.is_(None),
-        ).values(used_at=now).execution_options(synchronize_session=False))
-        if consumed.rowcount != 1:
-            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
         if user.email_verified_at is None:
             user.email_verified_at = now
         db.execute(update(EmailActionToken).where(
@@ -973,13 +966,6 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             raise HTTPException(
                 status_code=400, detail="Password reset link is invalid or expired"
             )
-        consumed = db.execute(update(EmailActionToken).where(
-            EmailActionToken.id == record.id,
-            EmailActionToken.used_at.is_(None),
-            EmailActionToken.revoked_at.is_(None),
-        ).values(used_at=now).execution_options(synchronize_session=False))
-        if consumed.rowcount != 1:
-            raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
         user.password_hash = password_hasher.hash(data.password)
         if user.email_verified_at is None:
             user.email_verified_at = now
