@@ -20,6 +20,14 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         inspector = inspect(engine)
         assert "security_events" in inspector.get_table_names()
         assert "email_action_tokens" in inspector.get_table_names()
+        user_columns = {item["name"] for item in inspector.get_columns("users")}
+        assert "email_verified_at" in user_columns
+        email_indexes = {
+            item["name"] for item in inspector.get_indexes("email_action_tokens")
+        }
+        assert "ix_email_action_tokens_user_purpose" in email_indexes
+        assert "ix_email_action_tokens_expiry" in email_indexes
+        assert "ix_email_action_tokens_token_hash" in email_indexes
         indexes = {item["name"] for item in inspector.get_indexes("security_events")}
         assert "ix_security_events_user_created" in indexes
         assert "ix_security_events_type_created" in indexes
