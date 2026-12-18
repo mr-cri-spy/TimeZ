@@ -380,13 +380,24 @@ def _email_link(token: str, action: str) -> str:
 def _email_action_allowed(
     db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
 ) -> bool:
-    recent = db.scalar(select(func.count(SecurityEvent.id)).where(
+    cutoff = now - timedelta(hours=1)
+    pair_count = db.scalar(select(func.count(SecurityEvent.id)).where(
         SecurityEvent.event_type == purpose,
         SecurityEvent.subject_hash == subject_hash,
         SecurityEvent.ip_hash == ip_hash,
-        SecurityEvent.created_at >= now - timedelta(hours=1),
+        SecurityEvent.created_at >= cutoff,
     )) or 0
-    return recent < 3
+    subject_count = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.subject_hash == subject_hash,
+        SecurityEvent.created_at >= cutoff,
+    )) or 0
+    ip_count = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.ip_hash == ip_hash,
+        SecurityEvent.created_at >= cutoff,
+    )) or 0
+    return pair_count < 3 and subject_count < 5 and ip_count < 30
 
 
 def _record_security_event(
