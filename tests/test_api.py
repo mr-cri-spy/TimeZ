@@ -936,3 +936,19 @@ def test_totp_mfa_recovery_codes_and_disable_flow(tmp_path):
         )
         assert password_login.status_code == 200
         assert password_login.json()["mfa_required"] is False
+
+
+def test_production_requires_dedicated_mfa_encryption_key(monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv("TIMEZ_ALLOWED_HOSTS", "timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_FROM", "no-reply@example.test")
+    monkeypatch.setenv("TIMEZ_PUBLIC_URL", "https://timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_STARTTLS", "1")
+    monkeypatch.delenv("TIMEZ_SMTP_USE_SSL", raising=False)
+    monkeypatch.delenv("TIMEZ_MFA_ENCRYPTION_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TIMEZ_MFA_ENCRYPTION_KEY"):
+        create_app(
+            "postgresql+psycopg://timez:unused@localhost/timez",
+            jwt_secret=SECRET, create_schema=False,
+        )
