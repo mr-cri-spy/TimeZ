@@ -46,7 +46,7 @@ See [Plugin setup and security notes](docs/PLUGIN.md). For hosted deployment ope
 
 ## Optional hosted API
 
-TimeZ also includes an optional FastAPI service for authenticated users, workspace-scoped projects and forecasts, forecast-linked actuals, descriptive calibration, workspace roles and invites, revocable sessions, login throttling, a security-header layer, and a responsive browser dashboard, database readiness checks, structured request observability, an account security center for session review/revocation, production email verification, and password recovery. Install with `python -m pip install -e ".[api]"`. See [Hosted API setup, migrations, endpoints, and production limits](docs/API.md) and the [hosted operations runbook](docs/OPERATIONS.md). The hosted API uses a separate database from the local MCP store.
+TimeZ also includes an optional FastAPI service for authenticated users, workspace-scoped projects and forecasts, forecast-linked actuals, descriptive calibration, workspace roles and invites, revocable sessions, login throttling, a security-header layer, and a responsive browser dashboard, database readiness checks, structured request observability, an account security center for session review/revocation, production email verification, password recovery, and HttpOnly browser sessions with CSRF protection. Install with `python -m pip install -e ".[api]"`. See [Hosted API setup, migrations, endpoints, and production limits](docs/API.md) and the [hosted operations runbook](docs/OPERATIONS.md). The hosted API uses a separate database from the local MCP store.
 
 ## Data and maturity
 
