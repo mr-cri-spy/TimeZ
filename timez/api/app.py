@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -8,6 +9,7 @@ import os
 import secrets
 import smtplib
 import ssl
+import struct
 import uuid
 from dataclasses import asdict
 from email.message import EmailMessage
@@ -19,6 +21,7 @@ from typing import Annotated
 from urllib.parse import quote, urlsplit
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -27,7 +30,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import create_engine, delete, event, func, select, text, update
+from sqlalchemy import create_engine, delete, event, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -36,7 +39,8 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    EmailActionToken, Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
+    EmailActionToken, MfaRecoveryCode, Project, RefreshToken, SecurityEvent, User,
+    Workspace, WorkspaceInvite,
 )
 
 
@@ -59,6 +63,7 @@ class RegisterInput(BaseModel):
 class LoginInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=256)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=20)
 
 
 class WorkspaceInput(BaseModel):
@@ -158,6 +163,22 @@ class UserOutput(BaseModel):
     id: str
     email: EmailStr
     email_verified: bool = False
+    mfa_enabled: bool = False
+
+
+class MfaCodeInput(BaseModel):
+    code: str = Field(min_length=6, max_length=20)
+
+
+class MfaProofInput(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
+    code: str = Field(min_length=6, max_length=20)
+
+
+class MfaEnrollmentOutput(BaseModel):
+    secret: str
+    otpauth_uri: str
+    expires_at: datetime
 
 
 class WorkspaceOutput(BaseModel):
