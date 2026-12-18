@@ -12,7 +12,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Security headers, a 1 MiB Content-Length request limit, and production trusted-host validation.
 - Liveness (`/health`) and database readiness (`/ready`) probes.
 - Per-request correlation IDs (`X-Request-ID`) and structured JSON request logs containing route templates, status, and duration without request bodies, query strings, or credentials.
-- Account security center with active/revoked session inventory, per-session revocation, sign-out-all, and recent privacy-preserving security events (registration, login success/failure, throttling, refresh, and revocation). Event history is retained for 180 days; user-facing views omit hashed identifiers.
+- Account security center with active/revoked session inventory, per-session revocation, sign-out-all, and recent privacy-preserving security events (registration, login success/failure, throttling, refresh, and revocation). Event history is retained for 180 days; user-facing views omit keyed HMAC identifiers derived from the server secret.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
