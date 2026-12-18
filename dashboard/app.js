@@ -458,6 +458,7 @@ async function loadTeam() {
       api(`/v1/workspaces/${workspaceId}/members`),
       api(`/v1/workspaces/${workspaceId}/invites`),
     ]);
+    if (state.workspaceId !== workspaceId || state.workspaceGeneration !== workspaceGeneration) return;
     if (!members.length) $("member-list").textContent = "No workspace members found.";
     members.forEach((member) => {
       const row = createNode("div", "team-row");
@@ -491,7 +492,7 @@ async function loadTeam() {
         remove.addEventListener("click", async () => {
           if (!window.confirm(`Remove ${member.email} from this workspace?`)) return;
           try {
-            await api(`/v1/workspaces/${state.workspaceId}/members/${member.user_id}`,
+            await api(`/v1/workspaces/${workspaceId}/members/${member.user_id}`,
               { method: "DELETE" });
             await loadTeam();
             await loadAudit();
