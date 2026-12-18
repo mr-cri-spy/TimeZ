@@ -17,7 +17,7 @@
       <form id="auth-form">
         <label>Email<input id="auth-email" type="email" autocomplete="username" required></label>
         <label>Password<input id="auth-password" type="password" minlength="12" autocomplete="current-password" required></label>
-        <label id="mfa-login-field" class="hidden">Authenticator or recovery code<input id="auth-mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="20" placeholder="6-digit code or recovery code"></label>
+        <label id="mfa-login-field" class="hidden">Authenticator or recovery code<input id="auth-mfa-code" type="text" inputmode="text" autocomplete="one-time-code" maxlength="64" placeholder="6-digit code or recovery code"></label>
         <button class="primary full" id="auth-submit">Sign in</button>
       </form>
       <form id="reset-password-form" class="hidden">
@@ -191,13 +191,13 @@
             <form id="mfa-recovery-form" class="mfa-form hidden">
               <h5>Replace recovery codes</h5>
               <label class="field-label">Password<input id="mfa-recovery-password" type="password" autocomplete="current-password" required></label>
-              <label class="field-label">Authenticator or recovery code<input id="mfa-recovery-proof" autocomplete="one-time-code" required></label>
+              <label class="field-label">Authenticator or recovery code<input id="mfa-recovery-proof" inputmode="text" autocomplete="one-time-code" required></label>
               <button class="secondary" type="submit">Generate new recovery codes</button>
             </form>
             <form id="mfa-disable-form" class="mfa-form hidden">
               <h5>Disable MFA</h5>
               <label class="field-label">Password<input id="mfa-disable-password" type="password" autocomplete="current-password" required></label>
-              <label class="field-label">Authenticator or recovery code<input id="mfa-disable-proof" autocomplete="one-time-code" required></label>
+              <label class="field-label">Authenticator or recovery code<input id="mfa-disable-proof" inputmode="text" autocomplete="one-time-code" required></label>
               <button class="danger" type="submit">Disable MFA</button>
             </form>
           </div>
