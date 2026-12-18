@@ -641,6 +641,8 @@ async function loadSecurity() {
   $("mfa-recovery-form").classList.toggle("hidden", !mfaEnabled);
   $("mfa-disable-form").classList.toggle("hidden", !mfaEnabled);
   $("mfa-enrollment").classList.add("hidden");
+  $("mfa-secret").textContent = "";
+  $("mfa-otpauth-link").removeAttribute("href");
   $("mfa-recovery-codes").classList.add("hidden");
   $("mfa-error").textContent = "";
   state.mfaRecoveryCodes = [];
