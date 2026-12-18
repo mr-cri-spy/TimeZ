@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, JSON, String, and_,
+    CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, JSON, String, text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -168,8 +168,8 @@ class WorkspaceInvite(Base):
     __table_args__ = (
         Index(
             "uq_workspace_invites_active_email", "workspace_id", "email", unique=True,
-            sqlite_where=and_(accepted_at.is_(None), revoked_at.is_(None)),
-            postgresql_where=and_(accepted_at.is_(None), revoked_at.is_(None)),
+            sqlite_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
+            postgresql_where=text("accepted_at IS NULL AND revoked_at IS NULL"),
         ),
     )
 
