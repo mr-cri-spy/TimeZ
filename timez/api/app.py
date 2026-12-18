@@ -594,9 +594,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db: Annotated[Session, Depends(_session)],
     ):
         production = os.getenv("TIMEZ_ENV") == "production"
+        email = str(data.email).lower()
         user = User(
             id=str(uuid.uuid4()),
-            email=str(data.email).lower(),
+            email=email,
             password_hash=password_hasher.hash(data.password),
             email_verified_at=None if production else datetime.now(timezone.utc),
         )
@@ -604,10 +605,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.add(user)
         try:
             db.flush()
-            _record_security_event(db, "account.registered", user_id=user.id)
+            user_id = user.id
+            _record_security_event(db, "account.registered", user_id=user_id)
             if production:
                 raw_token = _issue_email_action_token(
-                    db, user.id, "verify_email", timedelta(hours=24)
+                    db, user_id, "verify_email", timedelta(hours=24)
                 )
             db.commit()
         except IntegrityError:
@@ -616,24 +618,24 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if raw_token is not None:
             try:
                 _send_email(
-                    user.email,
+                    email,
                     "Verify your TimeZ email",
                     "Verify your TimeZ account within 24 hours using this link:\n"
                     + _email_link(raw_token, "verify_email"),
                 )
                 with db.begin():
                     _record_security_event(
-                        db, "email_verification.sent", user_id=user.id,
+                        db, "email_verification.sent", user_id=user_id,
                     )
             except Exception:
                 with db.begin():
                     _record_security_event(
-                        db, "email_verification.delivery_failed", user_id=user.id,
+                        db, "email_verification.delivery_failed", user_id=user_id,
                         details={"reason": "delivery_unavailable"},
                     )
         return UserOutput(
-            id=user.id, email=user.email,
-            email_verified=user.email_verified_at is not None,
+            id=user_id, email=email,
+            email_verified=not production,
         )
 
     @app.post("/v1/auth/token", response_model=TokenOutput)
