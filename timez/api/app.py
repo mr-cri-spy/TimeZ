@@ -130,6 +130,7 @@ class InviteOutput(BaseModel):
     email: EmailStr
     role: str
     expires_at: datetime
+    delivery_status: str = "manual"
     token: str | None = None
 
 
