@@ -600,7 +600,10 @@ def _verify_mfa_proof(
     step = _matching_totp_step(secret, code, now)
     if step is not None:
         return _consume_totp_step(db, user, step)
-    return _consume_recovery_code(db, user.id, code, now)
+    consumed = _consume_recovery_code(db, user.id, code, now)
+    if consumed:
+        _record_security_event(db, "mfa.recovery_code_used", user_id=user.id)
+    return consumed
 
 
 def _generate_recovery_codes(db: Session, user_id: str) -> list[str]:
@@ -979,13 +982,21 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         email_verified = user is not None and user.email_verified_at is not None
-        if not valid or user is None or not email_verified:
+        mfa_valid = True
+        if valid and user is not None and email_verified and user.mfa_enabled_at is not None:
+            mfa_valid = bool(data.totp_code) and _verify_mfa_proof(
+                request, db, user, data.totp_code or "", now,
+            )
+        if not valid or user is None or not email_verified or not mfa_valid:
+            failure_reason = (
+                "email_not_verified" if valid and user and not email_verified
+                else "invalid_mfa" if valid and user and email_verified and not mfa_valid
+                else "invalid_credentials"
+            )
             _record_security_event(
                 db, "login.failed", user_id=user.id if user else None,
                 subject_hash=subject_hash, ip_hash=ip_hash,
-                details={
-                    "reason": "email_not_verified" if valid and user else "invalid_credentials"
-                },
+                details={"reason": failure_reason},
             )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
