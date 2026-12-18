@@ -218,11 +218,6 @@ class EmailActionToken(Base):
     __table_args__ = (
         Index("ix_email_action_tokens_user_purpose", "user_id", "purpose"),
         Index("ix_email_action_tokens_expiry", "expires_at"),
-        Index(
-            "uq_email_action_tokens_active", "user_id", "purpose", unique=True,
-            sqlite_where=text("used_at IS NULL AND revoked_at IS NULL"),
-            postgresql_where=text("used_at IS NULL AND revoked_at IS NULL"),
-        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
