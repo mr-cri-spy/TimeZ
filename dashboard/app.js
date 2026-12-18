@@ -706,41 +706,60 @@ $("save-actual").addEventListener("click", async () => {
 });
 $("invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const workspaceId = state.workspaceId;
+  const authGeneration = state.authGeneration;
   try {
-    const workspaceId = state.workspaceId;
     const invite = await api(`/v1/workspaces/${workspaceId}/invites`, {
       method: "POST", body: { email: $("invite-email").value.trim(), role: $("invite-role").value },
     });
+    if (authGeneration !== state.authGeneration) return;
     $("invite-email").value = "";
     state.inviteTokens[workspaceId] = invite.token;
     if (state.workspaceId === workspaceId) {
       renderInviteToken();
       await loadTeam();
+      if (authGeneration !== state.authGeneration) return;
       renderInviteToken();
       await loadAudit();
       toast("Invite created");
     }
-  } catch (error) { setError("team-error", error.message); }
+  } catch (error) {
+    if (authGeneration === state.authGeneration && state.workspaceId === workspaceId) {
+      setError("team-error", error.message);
+    }
+  }
 });
 $("accept-invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const authGeneration = state.authGeneration;
   try {
     const accepted = await api("/v1/invites/accept", {
       method: "POST", body: { token: $("accept-invite-token").value.trim() },
     });
+    if (authGeneration !== state.authGeneration) return;
     $("accept-invite-token").value = "";
-    state.workspaces = await api("/v1/workspaces");
-    clearSelect($("workspace-select"), "Choose workspace");
-    state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
-    const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id) ||
-      state.workspaces.find((workspace) => workspace.role !== "owner");
-    if (joined) {
+    toast("Invitation accepted. Loading your workspace…");
+    try {
+      state.workspaces = await api("/v1/workspaces");
+      if (authGeneration !== state.authGeneration) return;
+      clearSelect($("workspace-select"), "Choose workspace");
+      state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+      const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id);
+      if (!joined) {
+        toast("You joined the workspace, but it is not available in the refreshed list. Refresh to retry.");
+        return;
+      }
       state.workspaceId = joined.id;
       $("workspace-select").value = joined.id;
       await loadWorkspace();
+    } catch {
+      if (authGeneration === state.authGeneration) {
+        toast("You joined the workspace. Workspace loading failed; use Refresh to retry.");
+      }
     }
-    toast("You joined the workspace");
-  } catch (error) { setError("team-error", error.message); }
+  } catch (error) {
+    if (authGeneration === state.authGeneration) setError("team-error", error.message);
+  }
 });
 $("refresh").addEventListener("click", () => refreshAll().catch((error) => toast(error.message)));
 $("refresh-audit").addEventListener("click", () => loadAudit().catch((error) => toast(error.message)));
