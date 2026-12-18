@@ -262,6 +262,7 @@ async function loadWorkspaces() {
   const select = $("workspace-select");
   clearSelect(select, "Choose workspace");
   state.workspaces.forEach((workspace) => option(select, workspace.id, workspace.name));
+  if (!state.workspaces.length && state.pendingInviteToken) return;
   if (!state.workspaces.length) {
     const name = window.prompt("Create your first TimeZ workspace:");
     if (name?.trim()) {
