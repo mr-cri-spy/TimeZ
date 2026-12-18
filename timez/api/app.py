@@ -428,10 +428,10 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             )
         db.execute(delete(LoginAttempt).where(
             LoginAttempt.created_at < now - timedelta(hours=24)
-        ))
+        ).execution_options(synchronize_session=False))
         db.execute(delete(AuthSession).where(
             AuthSession.expires_at < now - timedelta(days=7)
-        ))
+        ).execution_options(synchronize_session=False))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
@@ -584,7 +584,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             WorkspaceInvite.accepted_at.is_(None),
             WorkspaceInvite.revoked_at.is_(None),
             WorkspaceInvite.expires_at <= now,
-        ).values(revoked_at=now))
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
         active_invite = db.scalar(select(WorkspaceInvite).where(
             WorkspaceInvite.workspace_id == workspace_id,
             WorkspaceInvite.email == email,
