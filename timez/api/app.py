@@ -1481,7 +1481,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
         return UserOutput(
-            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,\n            mfa_enabled=user.mfa_enabled_at is not None,
+            id=user.id, email=user.email, email_verified=user.email_verified_at is not None,
+            mfa_enabled=user.mfa_enabled_at is not None,
         )
 
     @app.get("/v1/me/sessions", response_model=list[SessionOutput])
