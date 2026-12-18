@@ -675,6 +675,16 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raise RuntimeError("Production schema changes must be applied with Alembic")
     if production and (not secret or len(secret) < 32):
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    mfa_key = os.getenv("TIMEZ_MFA_ENCRYPTION_KEY")
+    if production and not mfa_key:
+        raise RuntimeError("Production requires TIMEZ_MFA_ENCRYPTION_KEY")
+    if not mfa_key:
+        material = (secret or "timez-local-development-only") + ":timez-mfa"
+        mfa_key = base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()).decode()
+    try:
+        mfa_cipher = Fernet(mfa_key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        raise RuntimeError("TIMEZ_MFA_ENCRYPTION_KEY must be a valid Fernet key") from None
     allowed_hosts = [
         host.strip() for host in os.getenv("TIMEZ_ALLOWED_HOSTS", "").split(",")
         if host.strip()
