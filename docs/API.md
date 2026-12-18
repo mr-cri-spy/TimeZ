@@ -1,4 +1,4 @@
-# Hosted API and dashboard (v0.11 security-center preview)
+# Hosted API and dashboard (v0.12 verified-email and recovery preview)
 
 The optional FastAPI service adds a separate tenant-scoped data plane. It does not expose the local MCP SQLite database and does not silently migrate or share its data.
 
@@ -13,6 +13,7 @@ The optional FastAPI service adds a separate tenant-scoped data plane. It does n
 - Liveness (`/health`) and database readiness (`/ready`) probes.
 - Per-request correlation IDs (`X-Request-ID`) and structured JSON request logs containing route templates, status, and duration without request bodies, query strings, or credentials.
 - Account security center with active/revoked session inventory, per-session revocation, sign-out-all, and recent privacy-preserving security events (registration, login success/failure, throttling, refresh, and revocation). Event history is retained for 180 days; user-facing views omit keyed HMAC identifiers derived from the server secret.
+- Production email verification and password recovery through configurable SMTP with TLS, hashed one-time tokens, generic recovery responses, and session revocation after password reset. Existing accounts are grandfathered as verified by migration 0005; new production registrations must verify before login.
 - Workspace-scoped projects and forecasts, with a composite database constraint preventing a forecast from pointing at a project in another workspace.
 - Workspace audit events for workspace, project, forecast, actual, invite, and membership changes; the feed is owner/admin-only and tenant-scoped.
 - Forecast generation using the existing deterministic PERT estimator.
@@ -29,6 +30,10 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - GET /health (liveness)
 - GET /ready (database readiness)
 - POST /v1/auth/register
+- POST /v1/auth/verify-email
+- POST /v1/auth/resend-verification
+- POST /v1/auth/forgot-password
+- POST /v1/auth/reset-password
 - POST /v1/auth/token
 - POST /v1/auth/refresh
 - POST /v1/auth/logout
@@ -55,7 +60,7 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 
 Every response includes a server-generated `X-Request-ID`. The API emits structured JSON request records with the correlation ID, HTTP method, matched route template, status code, and duration. Request bodies, query strings, authorization headers, passwords, tokens, and raw client IP addresses are intentionally excluded. `/health` is a liveness probe and does not depend on the database; `/ready` executes a lightweight database query and returns HTTP 503 when the database cannot be reached.
 
-See [OPERATIONS.md](OPERATIONS.md) for deployment checks, backup/restore procedures, and incident handling.
+See [OPERATIONS.md](OPERATIONS.md) for deployment checks, SMTP setup, backup/restore procedures, and incident handling.
 
 ## Important limits before public production
 
