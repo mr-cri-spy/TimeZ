@@ -752,6 +752,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         record.used_at = now
         if user.email_verified_at is None:
             user.email_verified_at = now
+        db.execute(update(EmailActionToken).where(
+            EmailActionToken.user_id == user.id,
+            EmailActionToken.purpose == "verify_email",
+            EmailActionToken.id != record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(revoked_at=now).execution_options(synchronize_session=False))
         _record_security_event(
             db, "email.verified", user_id=user.id,
             details={"method": "email_link"},
