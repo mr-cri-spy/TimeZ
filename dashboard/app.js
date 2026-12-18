@@ -30,6 +30,17 @@ function csrfHeaders(headers = {}) {
   return token ? { ...headers, "X-TimeZ-CSRF": token } : headers;
 }
 
+async function refreshBrowserSession() {
+  const refresh = async () => fetch("/v1/auth/cookie/refresh", {
+    method: "POST", headers: csrfHeaders({ Accept: "application/json" }),
+    credentials: "same-origin",
+  });
+  if (navigator.locks?.request) {
+    return navigator.locks.request("timez-browser-session-refresh", refresh);
+  }
+  return refresh();
+}
+
 function toast(message) {
   const el = $("toast");
   el.textContent = message;
@@ -91,10 +102,7 @@ async function api(path, options = {}, allowRefresh = true) {
             sessionStorage.setItem("timez_token", state.token);
             sessionStorage.setItem("timez_refresh_token", state.refreshToken);
           } else {
-            const refreshed = await fetch("/v1/auth/cookie/refresh", {
-              method: "POST", headers: csrfHeaders({ Accept: "application/json" }),
-              credentials: "same-origin",
-            });
+            const refreshed = await refreshBrowserSession();
             if (!refreshed.ok) throw new Error("Browser refresh rejected");
             if (state.authGeneration !== authGeneration) {
               throw new Error("Authentication changed during refresh");
