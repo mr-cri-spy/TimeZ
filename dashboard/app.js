@@ -136,6 +136,16 @@ async function api(path, options = {}, allowRefresh = true) {
   return payload;
 }
 
+function showApp() {
+  $("auth-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+}
+
+function showAuth() {
+  $("app-shell").classList.add("hidden");
+  $("auth-screen").classList.remove("hidden");
+}
+
 async function signOut(showMessage = true, revoke = true) {
   const accessToken = state.token;
   const refreshToken = state.refreshToken;
