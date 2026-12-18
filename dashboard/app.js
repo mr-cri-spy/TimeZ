@@ -721,6 +721,7 @@ $("reset-password-form").addEventListener("submit", async (event) => {
       body: { token: state.resetToken, password: $("reset-password").value },
     });
     $("reset-password").value = "";
+    await signOut(false, false);
     setAuthMode(false);
     $("auth-info").textContent = "Password updated. Sign in with your new password.";
   } catch (error) {
@@ -964,5 +965,7 @@ async function boot() {
 setAuthMode(false);
 handleAuthLink();
 renderDraftTasks();
-if (state.token) boot();
+const initialAuthParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.has("reset_password");
+if (state.token && !hasAuthLink) boot();
 else showAuth();
