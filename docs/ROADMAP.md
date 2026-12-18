@@ -10,6 +10,7 @@
 - [x] v0.8 — responsive human dashboard for workspaces, projects, forecasts, execution actuals, calibration, and audit history.
 - [x] v0.9 — revocable sessions, refresh-token rotation, login throttling, workspace roles/invitations, security headers, trusted-host controls, and hardened container defaults.
 - [x] v0.10 — operational readiness: database readiness checks, structured request observability, deploy/backup runbooks, one-off migration deployment, and operational regression tests.
+- [ ] v0.11 — account security center: session inventory/revocation, sign-out-all, privacy-preserving security events, retention, and migration tests.
 - [ ] v1.0 — independently security-reviewed, documented, observable production release.
 
 Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: MFA, email verification and account recovery, hardened HttpOnly-cookie sessions, invite delivery, broader policy-based RBAC, comprehensive authentication/security audit coverage, external backup/restore verification, and independent penetration testing remain required before public production. Token revocation, login throttling, and owner/admin/member workspace permissions are implemented in v0.9.
