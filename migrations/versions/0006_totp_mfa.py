@@ -19,7 +19,7 @@ def upgrade() -> None:
         "mfa_challenges",
         Column("id", String(36), primary_key=True),
         Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        Column("token_hash", String(64), nullable=False, unique=True),
+        Column("token_hash", String(64), nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False),
         Column("expires_at", DateTime(timezone=True), nullable=False),
         Column("used_at", DateTime(timezone=True), nullable=True),
@@ -36,7 +36,7 @@ def upgrade() -> None:
         "mfa_recovery_codes",
         Column("id", String(36), primary_key=True),
         Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        Column("code_hash", String(64), nullable=False, unique=True),
+        Column("code_hash", String(64), nullable=False),
         Column("created_at", DateTime(timezone=True), nullable=False),
         Column("used_at", DateTime(timezone=True), nullable=True),
     )
