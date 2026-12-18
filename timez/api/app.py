@@ -609,6 +609,25 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
     ):
         production = os.getenv("TIMEZ_ENV") == "production"
         email = str(data.email).lower()
+        secret = _secret(request)
+        subject_hash = _privacy_hash(email, secret)
+        client_ip = request.client.host if request.client else "unknown"
+        ip_hash = _privacy_hash(client_ip, secret)
+        now = datetime.now(timezone.utc)
+        registration_allowed = _email_action_allowed(
+            db, "account.registration.requested", subject_hash, ip_hash, now,
+        )
+        _record_security_event(
+            db, "account.registration.requested",
+            subject_hash=subject_hash, ip_hash=ip_hash,
+            details={"reason": "registration_request"},
+        )
+        db.commit()
+        if not registration_allowed:
+            raise HTTPException(
+                status_code=429, detail="Too many registration attempts; try again later",
+                headers={"Retry-After": "3600"},
+            )
         user = User(
             id=str(uuid.uuid4()),
             email=email,
