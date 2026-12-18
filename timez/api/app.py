@@ -871,7 +871,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             subject_hash=subject_hash, ip_hash=ip_hash,
             details={"reason": "resend_requested"},
         )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return {"status": "accepted"}
         if raw_token is not None:
             try:
                 _send_email(
@@ -919,7 +923,11 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             subject_hash=subject_hash, ip_hash=ip_hash,
             details={"reason": "request_received"},
         )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return {"status": "accepted"}
         if raw_token is not None:
             try:
                 _send_email(
