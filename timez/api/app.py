@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -557,9 +558,12 @@ def _matching_totp_step(secret: str, code: str, now: datetime) -> int | None:
     if len(candidate) != 6 or not candidate.isdigit():
         return None
     current_step = int(now.timestamp()) // 30
-    for step in (current_step, current_step - 1, current_step + 1):
-        if step >= 0 and secrets.compare_digest(_totp_code(secret, step), candidate):
-            return step
+    try:
+        for step in (current_step, current_step - 1, current_step + 1):
+            if step >= 0 and secrets.compare_digest(_totp_code(secret, step), candidate):
+                return step
+    except (binascii.Error, ValueError):
+        return None
     return None
 
 
