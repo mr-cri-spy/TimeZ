@@ -819,6 +819,9 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.execute(delete(SecurityEvent).where(
             SecurityEvent.created_at < now - timedelta(days=180)
         ).execution_options(synchronize_session=False))
+        db.execute(delete(MfaChallenge).where(
+            MfaChallenge.expires_at < now - timedelta(days=7)
+        ).execution_options(synchronize_session=False))
         cutoff = now - timedelta(minutes=15)
         pair_attempts = db.scalar(select(func.count(LoginAttempt.id)).where(
             LoginAttempt.subject_hash == subject_hash,
