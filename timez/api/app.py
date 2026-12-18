@@ -6,13 +6,17 @@ import json
 import logging
 import os
 import secrets
+import smtplib
+import ssl
 import uuid
 from dataclasses import asdict
+from email.message import EmailMessage
 from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Annotated
+from urllib.parse import quote
 
 import jwt
 from argon2 import PasswordHasher
@@ -32,7 +36,7 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
+    EmailActionToken, Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
 )
 
 
@@ -93,6 +97,19 @@ class RefreshInput(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=256)
 
 
+class EmailAddressInput(BaseModel):
+    email: EmailStr
+
+
+class EmailTokenInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
+class PasswordResetInput(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=12, max_length=128)
+
+
 class InviteInput(BaseModel):
     email: EmailStr
     role: str = Field(default="member", pattern="^(admin|member)$")
@@ -140,6 +157,7 @@ class RoleUpdateInput(BaseModel):
 class UserOutput(BaseModel):
     id: str
     email: EmailStr
+    email_verified: bool = False
 
 
 class WorkspaceOutput(BaseModel):
@@ -302,6 +320,71 @@ def _current_user(
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     request.state.session_id = session_id
     return user
+
+def _send_email(recipient: str, subject: str, body: str) -> None:
+    host = os.getenv("TIMEZ_SMTP_HOST")
+    sender = os.getenv("TIMEZ_SMTP_FROM")
+    if not host or not sender:
+        raise RuntimeError("Email delivery is not configured")
+    port = int(os.getenv("TIMEZ_SMTP_PORT", "587"))
+    username = os.getenv("TIMEZ_SMTP_USERNAME")
+    password = os.getenv("TIMEZ_SMTP_PASSWORD")
+    use_ssl = os.getenv("TIMEZ_SMTP_USE_SSL") == "1"
+    use_starttls = os.getenv("TIMEZ_SMTP_STARTTLS", "1") == "1"
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(body)
+    context = ssl.create_default_context()
+    if use_ssl:
+        with smtplib.SMTP_SSL(host, port, timeout=10, context=context) as server:
+            if username and password:
+                server.login(username, password)
+            server.send_message(message)
+        return
+    with smtplib.SMTP(host, port, timeout=10) as server:
+        if use_starttls:
+            server.starttls(context=context)
+        if username and password:
+            server.login(username, password)
+        server.send_message(message)
+
+
+def _issue_email_action_token(
+    db: Session, user_id: str, purpose: str, lifetime: timedelta,
+) -> str:
+    now = datetime.now(timezone.utc)
+    db.execute(update(EmailActionToken).where(
+        EmailActionToken.user_id == user_id,
+        EmailActionToken.purpose == purpose,
+        EmailActionToken.used_at.is_(None),
+        EmailActionToken.revoked_at.is_(None),
+    ).values(revoked_at=now).execution_options(synchronize_session=False))
+    raw = secrets.token_urlsafe(32)
+    db.add(EmailActionToken(
+        id=str(uuid.uuid4()), user_id=user_id, purpose=purpose,
+        token_hash=_hash_token(raw), expires_at=now + lifetime,
+    ))
+    return raw
+
+
+def _email_link(token: str, action: str) -> str:
+    base = os.getenv("TIMEZ_PUBLIC_URL", "").rstrip("/")
+    return f"{base}/#{action}={quote(token, safe='')}"
+
+
+def _email_action_allowed(
+    db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
+) -> bool:
+    recent = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.event_type == purpose,
+        SecurityEvent.subject_hash == subject_hash,
+        SecurityEvent.ip_hash == ip_hash,
+        SecurityEvent.created_at >= now - timedelta(hours=1),
+    )) or 0
+    return recent < 3
+
 
 def _record_security_event(
     db: Session,
