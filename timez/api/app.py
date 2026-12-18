@@ -794,7 +794,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             email_verified=not production,
         )
 
-    @app.post("/v1/auth/token", response_model=TokenOutput)
+    @app.post("/v1/auth/token", response_model=LoginOutput)
     def login(data: LoginInput, request: Request, db: Annotated[Session, Depends(_session)]):
         email = str(data.email).lower()
         client_ip = request.client.host if request.client else "unknown"
@@ -871,6 +871,14 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             LoginAttempt.subject_hash == subject_hash,
             LoginAttempt.ip_hash == ip_hash,
         ))
+        if user.mfa_enabled_at is not None:
+            challenge_token = _new_mfa_challenge(db, user.id, _secret(request))
+            _record_security_event(
+                db, "mfa.challenge_created", user_id=user.id,
+                details={"method": "password"},
+            )
+            db.commit()
+            return LoginOutput(mfa_required=True, challenge_token=challenge_token)
         session = AuthSession(
             id=str(uuid.uuid4()), user_id=user.id,
             expires_at=now + timedelta(days=30),
@@ -885,7 +893,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
         db.commit()
-        return token_pair
+        return LoginOutput(
+            access_token=token_pair.access_token,
+            refresh_token=token_pair.refresh_token,
+            expires_in=token_pair.expires_in,
+            refresh_expires_in=token_pair.refresh_expires_in,
+        )
 
     @app.post("/v1/auth/verify-email")
     def verify_email(data: EmailTokenInput, db: Annotated[Session, Depends(_session)]):
