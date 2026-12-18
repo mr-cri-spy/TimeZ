@@ -816,7 +816,6 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             EmailActionToken.id == record.id,
             EmailActionToken.used_at.is_(None),
             EmailActionToken.revoked_at.is_(None),
-            EmailActionToken.expires_at > now,
         ).values(used_at=now).execution_options(synchronize_session=False))
         if consumed.rowcount != 1:
             raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
