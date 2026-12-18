@@ -39,3 +39,28 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         assert revision == "0005_email_identity"
     finally:
         engine.dispose()
+
+
+def test_existing_users_are_grandfathered_as_verified(tmp_path, monkeypatch):
+    monkeypatch.delenv("TIMEZ_API_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TIMEZ_ENV", raising=False)
+    database = tmp_path / "existing-users.db"
+    root = Path(__file__).resolve().parents[1]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database}")
+    command.upgrade(config, "0004_security_center")
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "INSERT INTO users (id, email, password_hash, created_at) "
+                "VALUES ('legacy-user', 'legacy@example.com', 'hash', CURRENT_TIMESTAMP)"
+            )
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            verified_at = connection.exec_driver_sql(
+                "SELECT email_verified_at FROM users WHERE id = 'legacy-user'"
+            ).scalar_one()
+        assert verified_at is not None
+    finally:
+        engine.dispose()
