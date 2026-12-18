@@ -1662,7 +1662,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raw_token = secrets.token_urlsafe(32)
         invite = WorkspaceInvite(
             id=str(uuid.uuid4()), workspace_id=workspace_id, email=email,
-            role=data.role, token_hash=_hash_token(raw_token), invited_by=user.id,
+            role=data.role, delivery_status="pending",
+            token_hash=_hash_token(raw_token), invited_by=user.id,
             expires_at=now + timedelta(days=7),
         )
         db.add(invite)
@@ -1673,9 +1674,19 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         except IntegrityError:
             db.rollback()
             raise HTTPException(status_code=409, detail="An active invite already exists") from None
+        email_sent = _deliver_workspace_invite_email(invite, workspace, user, raw_token)
+        invite.delivery_status = "sent" if email_sent else "manual"
+        action = "invite.email_sent" if email_sent else "invite.email_failed"
+        _audit(db, workspace_id, user.id, action, "invite", invite.id,
+               {"delivery_status": invite.delivery_status})
+        _record_security_event(
+            db, action, user_id=user.id, details={"workspace_id": workspace_id},
+        )
+        db.commit()
         return InviteOutput(
             id=invite.id, email=invite.email, role=invite.role,
-            expires_at=invite.expires_at, token=raw_token,
+            expires_at=invite.expires_at, delivery_status=invite.delivery_status,
+            token=None if email_sent else raw_token,
         )
 
     @app.get("/v1/workspaces/{workspace_id}/members",
@@ -1707,6 +1718,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).order_by(WorkspaceInvite.created_at.desc())).all()
         return [InviteOutput(
             id=row.id, email=row.email, role=row.role, expires_at=row.expires_at,
+            delivery_status=row.delivery_status,
         ) for row in rows]
 
     @app.post("/v1/invites/accept", response_model=MemberOutput)
