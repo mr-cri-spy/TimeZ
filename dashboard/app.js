@@ -222,6 +222,7 @@ function setAuthMode(register) {
   $("reset-password-form").classList.add("hidden");
   $("auth-switch-row").classList.remove("hidden");
   $("auth-links").classList.remove("hidden");
+  $("mfa-login-field").classList.toggle("hidden", register);
   $("auth-submit").textContent = register ? "Create account" : "Sign in";
   $("auth-switch-copy").textContent = register ? "Already have an account?" : "New to TimeZ?";
   $("auth-switch").textContent = register ? "Sign in" : "Create account";
@@ -724,12 +725,15 @@ $("auth-form").addEventListener("submit", async (event) => {
       }
     }
     await api("/v1/auth/cookie/login", {
-      method: "POST", body: { email, password },
+      method: "POST", body: {
+        email, password, totp_code: $("auth-mfa-code").value.trim() || null,
+      },
     });
     state.authGeneration += 1;
     state.refreshPromise = null;
     state.token = null;
     state.refreshToken = null;
+    $("auth-mfa-code").value = "";
     sessionStorage.removeItem("timez_token");
     sessionStorage.removeItem("timez_refresh_token");
     await boot();
