@@ -8,7 +8,7 @@ from sqlalchemy import inspect, select
 
 import timez.api.app as api_module
 from timez.api.app import create_app
-from timez.api.models import Membership, SecurityEvent, User, WorkspaceInvite
+from timez.api.models import MfaRecoveryCode, Membership, SecurityEvent, User, WorkspaceInvite
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -972,3 +972,127 @@ def test_browser_session_cookies_are_secure_in_production(tmp_path, monkeypatch)
         assert all("secure" in cookie.lower() for cookie in cookies)
         assert all("samesite=strict" in cookie.lower() for cookie in cookies)
         assert client.get("/v1/me").status_code == 200
+
+
+def test_totp_mfa_enrollment_login_and_one_time_recovery_codes(tmp_path):
+    with _client(tmp_path) as client:
+        password = "a-very-long-test-password"
+        headers = _register_and_login(client, "mfa@example.com")
+        enrollment = client.post(
+            "/v1/me/mfa/enroll", json={"password": password}, headers=headers
+        )
+        assert enrollment.status_code == 200
+        secret = enrollment.json()["secret"]
+        assert enrollment.json()["otpauth_uri"].startswith("otpauth://totp/TimeZ%3A")
+        with client.app.state.session_factory() as db:
+            user = db.scalar(select(User).where(User.email == "mfa@example.com"))
+            assert user.mfa_secret_encrypted != secret
+            assert user.mfa_enabled_at is None
+
+        step = int(datetime.now(timezone.utc).timestamp()) // 30
+        setup_code = api_module._totp_code(secret, step)
+        enabled = client.post(
+            "/v1/me/mfa/enable",
+            json={"password": password, "code": setup_code}, headers=headers,
+        )
+        assert enabled.status_code == 200
+        recovery_codes = enabled.json()["recovery_codes"]
+        assert len(recovery_codes) == 10
+        assert client.get("/v1/me", headers=headers).json()["mfa_enabled"] is True
+        with client.app.state.session_factory() as db:
+            assert db.scalar(
+                select(func.count(MfaRecoveryCode.id)).where(
+                    MfaRecoveryCode.user_id == user.id,
+                    MfaRecoveryCode.used_at.is_(None),
+                )
+            ) == 10
+
+        replay = client.post(
+            "/v1/auth/token", json={"email": "mfa@example.com", "password": password,
+                                     "totp_code": setup_code},
+        )
+        assert replay.status_code == 401
+        future_code = api_module._totp_code(secret, step + 1)
+        totp_login = client.post(
+            "/v1/auth/token", json={"email": "mfa@example.com", "password": password,
+                                     "totp_code": future_code},
+        )
+        assert totp_login.status_code == 200
+        recovery_login = client.post(
+            "/v1/auth/token", json={"email": "mfa@example.com", "password": password,
+                                     "totp_code": recovery_codes[0]},
+        )
+        assert recovery_login.status_code == 200
+        reused_recovery = client.post(
+            "/v1/auth/token", json={"email": "mfa@example.com", "password": password,
+                                     "totp_code": recovery_codes[0]},
+        )
+        assert reused_recovery.status_code == 401
+
+        disabled = client.post(
+            "/v1/me/mfa/disable",
+            json={"password": password, "code": recovery_codes[1]}, headers=headers,
+        )
+        assert disabled.status_code == 200
+        assert client.get("/v1/me", headers=headers).json()["mfa_enabled"] is False
+        password_login = client.post(
+            "/v1/auth/token", json={"email": "mfa@example.com", "password": password},
+        )
+        assert password_login.status_code == 200
+
+
+def test_totp_mfa_enrollment_expiry_and_recovery_code_rotation(tmp_path):
+    with _client(tmp_path) as client:
+        password = "a-very-long-test-password"
+        headers = _register_and_login(client, "mfa-rotation@example.com")
+        enrollment = client.post(
+            "/v1/me/mfa/enroll", json={"password": password}, headers=headers
+        ).json()
+        with client.app.state.session_factory() as db:
+            user = db.scalar(select(User).where(User.email == "mfa-rotation@example.com"))
+            user.mfa_pending_at = datetime.now(timezone.utc) - timedelta(minutes=16)
+            db.commit()
+        expired = client.post(
+            "/v1/me/mfa/enable",
+            json={"password": password, "code": api_module._totp_code(
+                enrollment["secret"], int(datetime.now(timezone.utc).timestamp()) // 30
+            )},
+            headers=headers,
+        )
+        assert expired.status_code == 400
+
+        enrollment = client.post(
+            "/v1/me/mfa/enroll", json={"password": password}, headers=headers
+        ).json()
+        step = int(datetime.now(timezone.utc).timestamp()) // 30
+        enabled = client.post(
+            "/v1/me/mfa/enable",
+            json={"password": password, "code": api_module._totp_code(enrollment["secret"], step)},
+            headers=headers,
+        )
+        assert enabled.status_code == 200
+        old_codes = enabled.json()["recovery_codes"]
+        rotated = client.post(
+            "/v1/me/mfa/recovery-codes",
+            json={"password": password,
+                  "code": api_module._totp_code(enrollment["secret"], step + 1)},
+            headers=headers,
+        )
+        assert rotated.status_code == 200
+        new_codes = rotated.json()["recovery_codes"]
+        assert len(new_codes) == 10
+        old_login = client.post(
+            "/v1/auth/token", json={"email": "mfa-rotation@example.com",
+                                     "password": password, "totp_code": old_codes[0]},
+        )
+        assert old_login.status_code == 401
+        new_login = client.post(
+            "/v1/auth/token", json={"email": "mfa-rotation@example.com",
+                                     "password": password, "totp_code": new_codes[0]},
+        )
+        assert new_login.status_code == 200
+
+
+def test_totp_implementation_matches_rfc6238_sha1_vector():
+    secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    assert api_module._totp_code(secret, 1) == "287082"
