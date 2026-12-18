@@ -17,6 +17,7 @@ const state = {
   draftTasks: [],
   registerMode: false,
   resetToken: null,
+  mfaRecoveryCodes: [],
 };
 
 function readCookie(name) {
@@ -634,6 +635,15 @@ async function loadSecurity() {
   const authGeneration = state.authGeneration;
   $("email-verification-status").textContent = state.user?.email_verified
     ? "Email verified" : "Email unverified";
+  const mfaEnabled = Boolean(state.user?.mfa_enabled);
+  $("mfa-status").textContent = mfaEnabled ? "Enabled" : "Disabled";
+  $("mfa-enroll-form").classList.toggle("hidden", mfaEnabled);
+  $("mfa-recovery-form").classList.toggle("hidden", !mfaEnabled);
+  $("mfa-disable-form").classList.toggle("hidden", !mfaEnabled);
+  $("mfa-enrollment").classList.add("hidden");
+  $("mfa-recovery-codes").classList.add("hidden");
+  $("mfa-error").textContent = "";
+  state.mfaRecoveryCodes = [];
   $("session-list").replaceChildren();
   $("security-event-list").replaceChildren();
   $("security-error").textContent = "";
@@ -980,6 +990,93 @@ $("accept-invite-form").addEventListener("submit", async (event) => {
     if (authGeneration === state.authGeneration) setError("team-error", error.message);
   }
 });
+function showMfaRecoveryCodes(codes) {
+  state.mfaRecoveryCodes = codes;
+  const container = $("mfa-recovery-list");
+  container.replaceChildren();
+  codes.forEach((code) => container.append(createNode("code", "mfa-recovery-code", code)));
+  $("mfa-recovery-codes").classList.remove("hidden");
+}
+
+$("mfa-enroll-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("mfa-error");
+  try {
+    const result = await api("/v1/me/mfa/enroll", {
+      method: "POST", body: { password: $("mfa-enroll-password").value },
+    });
+    $("mfa-enroll-password").value = "";
+    $("mfa-secret").textContent = result.secret;
+    $("mfa-otpauth-link").href = result.otpauth_uri;
+    $("mfa-enrollment").classList.remove("hidden");
+    $("mfa-confirm-code").focus();
+    toast("Authenticator setup started; confirm with a current code.");
+  } catch (error) { setError("mfa-error", error.message); }
+});
+
+$("mfa-confirm-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("mfa-error");
+  try {
+    const result = await api("/v1/me/mfa/enable", {
+      method: "POST", body: {
+        password: $("mfa-confirm-password").value,
+        code: $("mfa-confirm-code").value.trim(),
+      },
+    });
+    $("mfa-confirm-password").value = "";
+    $("mfa-confirm-code").value = "";
+    state.user.mfa_enabled = true;
+    await loadSecurity();
+    showMfaRecoveryCodes(result.recovery_codes);
+    toast("MFA enabled. Save your recovery codes now.");
+  } catch (error) { setError("mfa-error", error.message); }
+});
+
+$("mfa-recovery-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("mfa-error");
+  try {
+    const result = await api("/v1/me/mfa/recovery-codes", {
+      method: "POST", body: {
+        password: $("mfa-recovery-password").value,
+        code: $("mfa-recovery-proof").value.trim(),
+      },
+    });
+    $("mfa-recovery-password").value = "";
+    $("mfa-recovery-proof").value = "";
+    showMfaRecoveryCodes(result.recovery_codes);
+    toast("Recovery codes regenerated. Previous codes are invalid.");
+  } catch (error) { setError("mfa-error", error.message); }
+});
+
+$("mfa-disable-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setError("mfa-error");
+  if (!window.confirm("Disable multi-factor authentication for this account?")) return;
+  try {
+    await api("/v1/me/mfa/disable", {
+      method: "POST", body: {
+        password: $("mfa-disable-password").value,
+        code: $("mfa-disable-proof").value.trim(),
+      },
+    });
+    $("mfa-disable-password").value = "";
+    $("mfa-disable-proof").value = "";
+    state.user.mfa_enabled = false;
+    await loadSecurity();
+    toast("MFA disabled");
+  } catch (error) { setError("mfa-error", error.message); }
+});
+
+$("mfa-copy-recovery").addEventListener("click", async () => {
+  if (!state.mfaRecoveryCodes.length) return;
+  try {
+    await navigator.clipboard.writeText(state.mfaRecoveryCodes.join("\n"));
+    toast("Recovery codes copied");
+  } catch { toast("Copy is unavailable; select the codes and copy them manually."); }
+});
+
 $("refresh").addEventListener("click", () => refreshAll().catch((error) => toast(error.message)));
 $("refresh-audit").addEventListener("click", () => loadAudit().catch((error) => toast(error.message)));
 $("refresh-security").addEventListener("click", () => loadSecurity().catch((error) => toast(error.message)));
