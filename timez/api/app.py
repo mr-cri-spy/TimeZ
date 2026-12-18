@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -8,6 +10,7 @@ import os
 import secrets
 import smtplib
 import ssl
+import struct
 import uuid
 from dataclasses import asdict
 from email.message import EmailMessage
@@ -19,6 +22,7 @@ from typing import Annotated
 from urllib.parse import quote, urlsplit
 
 import jwt
+from cryptography.fernet import Fernet, InvalidToken
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -27,7 +31,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import create_engine, delete, event, func, select, text, update
+from sqlalchemy import create_engine, delete, event, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -36,7 +40,8 @@ from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.api.models import (
     Actual, AuditEvent, AuthSession, Base, Forecast, LoginAttempt, Membership,
-    EmailActionToken, Project, RefreshToken, SecurityEvent, User, Workspace, WorkspaceInvite,
+    EmailActionToken, MfaRecoveryCode, Project, RefreshToken, SecurityEvent, User,
+    Workspace, WorkspaceInvite,
 )
 
 
@@ -59,6 +64,7 @@ class RegisterInput(BaseModel):
 class LoginInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=256)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=64)
 
 
 class WorkspaceInput(BaseModel):
@@ -158,6 +164,22 @@ class UserOutput(BaseModel):
     id: str
     email: EmailStr
     email_verified: bool = False
+    mfa_enabled: bool = False
+
+
+class MfaEnrollInput(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
+
+
+class MfaProofInput(BaseModel):
+    password: str = Field(min_length=12, max_length=256)
+    code: str = Field(min_length=6, max_length=64)
+
+
+class MfaEnrollmentOutput(BaseModel):
+    secret: str
+    otpauth_uri: str
+    expires_at: datetime
 
 
 class WorkspaceOutput(BaseModel):
@@ -505,6 +527,119 @@ def _record_security_event(
     ))
 
 
+def _encrypt_mfa_secret(cipher: Fernet, secret: str) -> str:
+    return cipher.encrypt(secret.encode("ascii")).decode("ascii")
+
+
+def _decrypt_mfa_secret(request: Request, encrypted: str) -> str:
+    try:
+        return request.app.state.mfa_cipher.decrypt(encrypted.encode("ascii")).decode("ascii")
+    except (InvalidToken, UnicodeDecodeError, ValueError):
+        raise HTTPException(
+            status_code=503, detail="MFA secret cannot be decrypted; contact the administrator"
+        ) from None
+
+
+def _new_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_code(secret: str, counter: int) -> str:
+    padded = secret.upper() + "=" * ((8 - len(secret) % 8) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return f"{binary % 1_000_000:06d}"
+
+
+def _matching_totp_step(secret: str, code: str, now: datetime) -> int | None:
+    candidate = code.strip()
+    if len(candidate) != 6 or not candidate.isdigit():
+        return None
+    current_step = int(now.timestamp()) // 30
+    try:
+        for step in (current_step, current_step - 1, current_step + 1):
+            if step >= 0 and secrets.compare_digest(_totp_code(secret, step), candidate):
+                return step
+    except (binascii.Error, ValueError):
+        return None
+    return None
+
+
+def _consume_totp_step(db: Session, user: User, step: int) -> bool:
+    consumed = db.execute(update(User).where(
+        User.id == user.id,
+        or_(User.mfa_last_used_step.is_(None), User.mfa_last_used_step < step),
+    ).values(mfa_last_used_step=step).execution_options(synchronize_session=False))
+    if consumed.rowcount != 1:
+        return False
+    user.mfa_last_used_step = step
+    return True
+
+
+def _normalize_recovery_code(code: str) -> str:
+    return code.replace("-", "").replace(" ", "").strip().upper()
+
+
+def _consume_recovery_code(db: Session, user_id: str, code: str, now: datetime) -> bool:
+    normalized = _normalize_recovery_code(code)
+    if len(normalized) != 32 or any(char not in "0123456789ABCDEF" for char in normalized):
+        return False
+    code_hash = hashlib.sha256(normalized.encode("ascii")).hexdigest()
+    consumed = db.execute(update(MfaRecoveryCode).where(
+        MfaRecoveryCode.user_id == user_id,
+        MfaRecoveryCode.code_hash == code_hash,
+        MfaRecoveryCode.used_at.is_(None),
+    ).values(used_at=now).execution_options(synchronize_session=False))
+    return consumed.rowcount == 1
+
+
+def _verify_mfa_proof(
+    request: Request, db: Session, user: User, code: str, now: datetime,
+) -> bool:
+    if user.mfa_enabled_at is None or not user.mfa_secret_encrypted:
+        return False
+    secret = _decrypt_mfa_secret(request, user.mfa_secret_encrypted)
+    step = _matching_totp_step(secret, code, now)
+    if step is not None:
+        return _consume_totp_step(db, user, step)
+    consumed = _consume_recovery_code(db, user.id, code, now)
+    if consumed:
+        _record_security_event(db, "mfa.recovery_code_used", user_id=user.id)
+    return consumed
+
+
+def _generate_recovery_codes(db: Session, user_id: str) -> list[str]:
+    db.execute(delete(MfaRecoveryCode).where(
+        MfaRecoveryCode.user_id == user_id,
+    ).execution_options(synchronize_session=False))
+    display_codes: list[str] = []
+    for _ in range(10):
+        raw = secrets.token_hex(16).upper()
+        display_codes.append("-".join(raw[index:index + 4] for index in range(0, 32, 4)))
+        db.add(MfaRecoveryCode(
+            id=str(uuid.uuid4()), user_id=user_id,
+            code_hash=hashlib.sha256(raw.encode("ascii")).hexdigest(),
+        ))
+    return display_codes
+
+
+def _mfa_proof_allowed(db: Session, user_id: str, now: datetime) -> bool:
+    failures = db.scalar(select(func.count(SecurityEvent.id)).where(
+        SecurityEvent.user_id == user_id,
+        SecurityEvent.event_type == "mfa.proof_failed",
+        SecurityEvent.created_at >= now - timedelta(minutes=15),
+    )) or 0
+    return failures < 5
+
+
+def _record_mfa_failure(db: Session, user_id: str, action: str) -> None:
+    _record_security_event(
+        db, "mfa.proof_failed", user_id=user_id, details={"action": action},
+    )
+
+
 def _audit(db: Session, workspace_id: str, actor_user_id: str, action: str,
            resource_type: str, resource_id: str, details: dict | None = None) -> None:
     db.add(AuditEvent(
@@ -547,6 +682,16 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raise RuntimeError("Production schema changes must be applied with Alembic")
     if production and (not secret or len(secret) < 32):
         raise RuntimeError("Production requires TIMEZ_JWT_SECRET with at least 32 characters")
+    mfa_key = os.getenv("TIMEZ_MFA_ENCRYPTION_KEY")
+    if production and not mfa_key:
+        raise RuntimeError("Production requires TIMEZ_MFA_ENCRYPTION_KEY")
+    if not mfa_key:
+        material = (secret or "timez-local-development-only") + ":timez-mfa"
+        mfa_key = base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()).decode()
+    try:
+        mfa_cipher = Fernet(mfa_key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError):
+        raise RuntimeError("TIMEZ_MFA_ENCRYPTION_KEY must be a valid Fernet key") from None
     allowed_hosts = [
         host.strip() for host in os.getenv("TIMEZ_ALLOWED_HOSTS", "").split(",")
         if host.strip()
@@ -617,7 +762,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.12.0", lifespan=lifespan,
+        title="TimeZ API", version="0.14.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
@@ -697,11 +842,12 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return response
     app.state.session_factory = factory
     app.state.jwt_secret = secret
+    app.state.mfa_cipher = mfa_cipher
     app.state.engine = engine
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.12.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.14.0"}
 
     @app.get("/ready")
     def readiness():
@@ -841,13 +987,21 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             except (VerifyMismatchError, VerificationError, InvalidHashError):
                 valid = False
         email_verified = user is not None and user.email_verified_at is not None
-        if not valid or user is None or not email_verified:
+        mfa_valid = True
+        if valid and user is not None and email_verified and user.mfa_enabled_at is not None:
+            mfa_valid = bool(data.totp_code) and _verify_mfa_proof(
+                request, db, user, data.totp_code or "", now,
+            )
+        if not valid or user is None or not email_verified or not mfa_valid:
+            failure_reason = (
+                "email_not_verified" if valid and user and not email_verified
+                else "invalid_mfa" if valid and user and email_verified and not mfa_valid
+                else "invalid_credentials"
+            )
             _record_security_event(
                 db, "login.failed", user_id=user.id if user else None,
                 subject_hash=subject_hash, ip_hash=ip_hash,
-                details={
-                    "reason": "email_not_verified" if valid and user else "invalid_credentials"
-                },
+                details={"reason": failure_reason},
             )
             db.add(LoginAttempt(
                 id=str(uuid.uuid4()), subject_hash=subject_hash, ip_hash=ip_hash,
@@ -867,7 +1021,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         _record_security_event(
             db, "login.succeeded", user_id=user.id, session_id=session.id,
             subject_hash=subject_hash, ip_hash=ip_hash,
-            details={"method": "password"},
+            details={"method": "password+mfa" if user.mfa_enabled_at is not None else "password"},
         )
         token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
         db.add(refresh_record)
@@ -1197,10 +1351,143 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         _clear_browser_session_cookies(response)
         return response
 
+    @app.post("/v1/me/mfa/enroll", response_model=MfaEnrollmentOutput)
+    def begin_mfa_enrollment(
+        data: MfaEnrollInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid:
+            raise HTTPException(status_code=401, detail="Incorrect password")
+        if user.mfa_enabled_at is not None:
+            raise HTTPException(status_code=409, detail="MFA is already enabled")
+        now = datetime.now(timezone.utc)
+        secret = _new_totp_secret()
+        user.mfa_secret_encrypted = _encrypt_mfa_secret(request.app.state.mfa_cipher, secret)
+        user.mfa_pending_at = now
+        user.mfa_last_used_step = None
+        _record_security_event(
+            db, "mfa.enrollment_started", user_id=user.id,
+            details={"method": "totp"},
+        )
+        db.commit()
+        label = quote(f"TimeZ:{user.email}", safe="")
+        issuer = quote("TimeZ", safe="")
+        uri = (
+            f"otpauth://totp/{label}?secret={secret}&issuer={issuer}"
+            "&algorithm=SHA1&digits=6&period=30"
+        )
+        return MfaEnrollmentOutput(
+            secret=secret, otpauth_uri=uri, expires_at=now + timedelta(minutes=15),
+        )
+
+    @app.post("/v1/me/mfa/enable")
+    def enable_mfa(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        pending_at = _as_utc(user.mfa_pending_at) if user.mfa_pending_at else None
+        if (
+            not password_valid or not user.mfa_secret_encrypted or pending_at is None
+            or pending_at + timedelta(minutes=15) <= now
+        ):
+            _record_mfa_failure(db, user.id, "enable")
+            db.commit()
+            raise HTTPException(status_code=400, detail="MFA setup is invalid or expired")
+        secret = _decrypt_mfa_secret(request, user.mfa_secret_encrypted)
+        step = _matching_totp_step(secret, data.code, now)
+        if step is None or not _consume_totp_step(db, user, step):
+            _record_mfa_failure(db, user.id, "enable")
+            db.commit()
+            raise HTTPException(status_code=400, detail="MFA code is invalid or expired")
+        user.mfa_enabled_at = now
+        user.mfa_pending_at = None
+        recovery_codes = _generate_recovery_codes(db, user.id)
+        _record_security_event(
+            db, "mfa.enabled", user_id=user.id,
+            details={"recovery_codes_issued": len(recovery_codes)},
+        )
+        db.commit()
+        return {"status": "enabled", "recovery_codes": recovery_codes}
+
+    @app.post("/v1/me/mfa/recovery-codes")
+    def regenerate_mfa_recovery_codes(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if user.mfa_enabled_at is None:
+            raise HTTPException(status_code=409, detail="MFA is not enabled")
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid or not _verify_mfa_proof(request, db, user, data.code, now):
+            _record_mfa_failure(db, user.id, "recovery_codes")
+            db.commit()
+            raise HTTPException(status_code=401, detail="MFA proof is invalid")
+        recovery_codes = _generate_recovery_codes(db, user.id)
+        _record_security_event(
+            db, "mfa.recovery_codes_regenerated", user_id=user.id,
+            details={"recovery_codes_issued": len(recovery_codes)},
+        )
+        db.commit()
+        return {"status": "regenerated", "recovery_codes": recovery_codes}
+
+    @app.post("/v1/me/mfa/disable")
+    def disable_mfa(
+        data: MfaProofInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        now = datetime.now(timezone.utc)
+        if user.mfa_enabled_at is None:
+            raise HTTPException(status_code=409, detail="MFA is not enabled")
+        if not _mfa_proof_allowed(db, user.id, now):
+            raise HTTPException(status_code=429, detail="Too many MFA attempts; try again later")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid or not _verify_mfa_proof(request, db, user, data.code, now):
+            _record_mfa_failure(db, user.id, "disable")
+            db.commit()
+            raise HTTPException(status_code=401, detail="MFA proof is invalid")
+        db.execute(delete(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == user.id,
+        ).execution_options(synchronize_session=False))
+        user.mfa_secret_encrypted = None
+        user.mfa_pending_at = None
+        user.mfa_enabled_at = None
+        user.mfa_last_used_step = None
+        _record_security_event(db, "mfa.disabled", user_id=user.id)
+        db.commit()
+        return {"status": "disabled"}
+
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):
         return UserOutput(
             id=user.id, email=user.email, email_verified=user.email_verified_at is not None,
+            mfa_enabled=user.mfa_enabled_at is not None,
         )
 
     @app.get("/v1/me/sessions", response_model=list[SessionOutput])

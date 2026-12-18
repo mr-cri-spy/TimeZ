@@ -22,6 +22,17 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
         assert "email_action_tokens" in inspector.get_table_names()
         user_columns = {item["name"] for item in inspector.get_columns("users")}
         assert "email_verified_at" in user_columns
+        assert {
+            "mfa_secret_encrypted", "mfa_pending_at", "mfa_enabled_at", "mfa_last_used_step",
+        } <= user_columns
+        assert "mfa_recovery_codes" in inspector.get_table_names()
+        recovery_indexes = {
+            item["name"] for item in inspector.get_indexes("mfa_recovery_codes")
+        }
+        assert {
+            "ix_mfa_recovery_codes_user_id", "ix_mfa_recovery_codes_code_hash",
+            "ix_mfa_recovery_codes_user_used",
+        } <= recovery_indexes
         email_indexes = {
             item["name"] for item in inspector.get_indexes("email_action_tokens")
         }
@@ -36,7 +47,7 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
             ).scalar_one()
-        assert revision == "0005_email_identity"
+        assert revision == "0006_totp_mfa"
     finally:
         engine.dispose()
 

@@ -20,6 +20,7 @@ The Docker image starts Uvicorn only; schema changes are an explicit release ste
 - `TIMEZ_ENV=production`
 - `TIMEZ_API_DATABASE_URL`: PostgreSQL URL using the `postgresql+psycopg://` driver.
 - `TIMEZ_JWT_SECRET`: randomly generated secret with at least 32 characters; keep it in a secret manager and define a rotation/revocation procedure.
+- `TIMEZ_MFA_ENCRYPTION_KEY`: dedicated Fernet key for encrypting TOTP secrets at rest. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`; store and back it up separately from the database. Losing it without re-encrypting stored secrets makes enrolled MFA accounts unusable.
 - `TIMEZ_ALLOWED_HOSTS`: comma-separated public hostnames plus `localhost` for the container health check.
 - `TIMEZ_TRUSTED_PROXY_IPS`: only the actual reverse-proxy source IPs/CIDRs. Never trust arbitrary forwarded headers.
 - `TIMEZ_PUBLIC_URL`: the public HTTPS origin used to construct verification and password-reset links; its hostname must also appear in `TIMEZ_ALLOWED_HOSTS`.
@@ -93,4 +94,4 @@ This invalidates access-token checks backed by the session table and all refresh
 
 ## Known operational gaps
 
-MFA, invite email delivery, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.
+Invite email delivery, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.

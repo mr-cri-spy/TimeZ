@@ -1,0 +1,45 @@
+"""Add TOTP MFA and one-time recovery codes.
+
+Revision ID: 0006_totp_mfa
+Revises: 0005_email_identity
+"""
+from alembic import op
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
+
+revision = "0006_totp_mfa"
+down_revision = "0005_email_identity"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.add_column("users", Column("mfa_secret_encrypted", String(512), nullable=True))
+    op.add_column("users", Column("mfa_pending_at", DateTime(timezone=True), nullable=True))
+    op.add_column("users", Column("mfa_enabled_at", DateTime(timezone=True), nullable=True))
+    op.add_column("users", Column("mfa_last_used_step", Integer, nullable=True))
+    op.create_table(
+        "mfa_recovery_codes",
+        Column("id", String(36), primary_key=True),
+        Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        Column("code_hash", String(64), nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        Column("used_at", DateTime(timezone=True), nullable=True),
+    )
+    op.create_index("ix_mfa_recovery_codes_user_id", "mfa_recovery_codes", ["user_id"])
+    op.create_index(
+        "ix_mfa_recovery_codes_code_hash", "mfa_recovery_codes", ["code_hash"], unique=True
+    )
+    op.create_index(
+        "ix_mfa_recovery_codes_user_used", "mfa_recovery_codes", ["user_id", "used_at"]
+    )
+
+
+def downgrade() -> None:
+    op.drop_index("ix_mfa_recovery_codes_user_used", table_name="mfa_recovery_codes")
+    op.drop_index("ix_mfa_recovery_codes_code_hash", table_name="mfa_recovery_codes")
+    op.drop_index("ix_mfa_recovery_codes_user_id", table_name="mfa_recovery_codes")
+    op.drop_table("mfa_recovery_codes")
+    op.drop_column("users", "mfa_last_used_step")
+    op.drop_column("users", "mfa_enabled_at")
+    op.drop_column("users", "mfa_pending_at")
+    op.drop_column("users", "mfa_secret_encrypted")
