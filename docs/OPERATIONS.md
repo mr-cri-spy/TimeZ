@@ -39,19 +39,19 @@ Monitor and alert on sustained readiness failures, elevated 5xx rates, latency r
 
 The application does not schedule or verify database backups. Configure managed PostgreSQL backups or a dedicated backup job, define an RPO/RTO, restrict backup access, encrypt backups at rest and in transit, and test restores regularly.
 
-Example manual custom-format backup (requires PostgreSQL client tools):
+Example manual custom-format backup (requires PostgreSQL client tools). Use a libpq-compatible `postgresql://` connection URL for the backup/restore variables; the application setting uses SQLAlchemy’s `postgresql+psycopg://` form and should not be passed directly to `pg_dump`:
 
 ```bash
 umask 077
-: "${TIMEZ_API_DATABASE_URL:?Set the database URL in your secret environment}"
+: "${TIMEZ_PG_DUMP_URL:?Set a libpq-compatible postgresql:// URL in your secret environment}"
 BACKUP_FILE="timez-$(date -u +%Y%m%dT%H%M%SZ).dump"
-pg_dump "$TIMEZ_API_DATABASE_URL" --format=custom --no-owner --file="$BACKUP_FILE"
+pg_dump "$TIMEZ_PG_DUMP_URL" --format=custom --no-owner --file="$BACKUP_FILE"
 ```
 
 Restore only into a new or explicitly approved recovery database first. Never run a destructive restore against production as a routine validation step.
 
 ```bash
-: "${TIMEZ_RESTORE_DATABASE_URL:?Set an isolated recovery database URL}"
+: "${TIMEZ_RESTORE_DATABASE_URL:?Set an isolated libpq-compatible postgresql:// recovery URL}"
 pg_restore --no-owner --dbname="$TIMEZ_RESTORE_DATABASE_URL" "$BACKUP_FILE"
 ```
 
