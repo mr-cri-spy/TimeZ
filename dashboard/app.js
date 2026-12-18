@@ -570,6 +570,71 @@ async function loadTeam() {
 
 
 
+async function loadSecurity() {
+  const authGeneration = state.authGeneration;
+  $("session-list").replaceChildren();
+  $("security-event-list").replaceChildren();
+  $("security-error").textContent = "";
+  try {
+    const [sessions, events] = await Promise.all([
+      api("/v1/me/sessions"),
+      api("/v1/me/security-events"),
+    ]);
+    if (authGeneration !== state.authGeneration) return;
+    if (!sessions.length) $("session-list").textContent = "No sessions found.";
+    sessions.forEach((session) => {
+      const row = createNode("div", "security-row");
+      const info = createNode("div", "security-info");
+      info.append(createNode(
+        "strong", "", session.is_current ? "This session" : "Signed-in session",
+      ));
+      const status = session.revoked_at ? "Revoked" :
+        new Date(session.expires_at).getTime() <= Date.now() ? "Expired" : "Active";
+      info.append(createNode(
+        "small", "", `${status} · Started ${dateLabel(session.created_at)} · Expires ${dateLabel(session.expires_at)}`,
+      ));
+      row.append(info);
+      if (session.is_current) {
+        row.append(createNode("span", "pill", "Current"));
+      } else if (!session.revoked_at && status === "Active") {
+        const revoke = createNode("button", "secondary", "Revoke");
+        revoke.type = "button";
+        revoke.addEventListener("click", async () => {
+          if (!window.confirm("Revoke this session? Its access and refresh tokens will stop working.")) return;
+          try {
+            await api(`/v1/me/sessions/${session.id}`, { method: "DELETE" });
+            await loadSecurity();
+            toast("Session revoked");
+          } catch (error) { toast(error.message); }
+        });
+        row.append(revoke);
+      }
+      $("session-list").append(row);
+    });
+    if (!events.length) $("security-event-list").textContent = "No security activity recorded yet.";
+    events.slice(0, 20).forEach((event) => {
+      const row = createNode("div", "security-row security-event");
+      const info = createNode("div", "security-info");
+      info.append(createNode(
+        "strong", "", event.event_type.replaceAll(".", " ").replaceAll("_", " "),
+      ));
+      const details = Object.keys(event.details || {}).length
+        ? ` · ${JSON.stringify(event.details)}` : "";
+      info.append(createNode(
+        "small", "", `${dateLabel(event.created_at)}${details}`,
+      ));
+      row.append(info);
+      $("security-event-list").append(row);
+    });
+  } catch (error) {
+    if (authGeneration === state.authGeneration) {
+      $("session-list").textContent = "Security information is unavailable.";
+      $("security-event-list").textContent = "Security information is unavailable.";
+      $("security-error").textContent = error.message;
+    }
+  }
+}
+
 async function refreshAll() {
   if (!state.workspaceId) {
     await loadWorkspaces();
@@ -771,6 +836,15 @@ $("accept-invite-form").addEventListener("submit", async (event) => {
 });
 $("refresh").addEventListener("click", () => refreshAll().catch((error) => toast(error.message)));
 $("refresh-audit").addEventListener("click", () => loadAudit().catch((error) => toast(error.message)));
+$("refresh-security").addEventListener("click", () => loadSecurity().catch((error) => toast(error.message)));
+$("logout-all").addEventListener("click", async () => {
+  if (!window.confirm("Sign out every active TimeZ session, including this device?")) return;
+  try {
+    await api("/v1/auth/logout-all", { method: "POST" });
+    await signOut(false, false);
+    toast("All sessions revoked. You have been signed out.");
+  } catch (error) { toast(error.message); }
+});
 document.querySelectorAll(".nav-item").forEach((link) => {
   link.addEventListener("click", () => {
     document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
@@ -788,6 +862,7 @@ async function boot() {
     showApp();
     await loadWorkspaces();
     if (generation !== state.authGeneration) return;
+    await loadSecurity();
   } catch (error) {
     if (generation !== state.authGeneration) return;
     if (!state.token || error.status === 401) {
