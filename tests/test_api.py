@@ -1,9 +1,10 @@
 import pytest
+from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from timez.api.app import create_app
-from timez.api.models import Membership, User
+from timez.api.models import Membership, User, WorkspaceInvite
 
 
 SECRET = "test-secret-that-is-at-least-thirty-two-characters"
@@ -414,6 +415,11 @@ def test_workspace_invites_and_role_permissions(tmp_path):
             json={"email": "admin@example.com", "role": "admin"}, headers=owner,
         )
         assert invite.status_code == 201
+        duplicate_invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "admin@example.com", "role": "member"}, headers=owner,
+        )
+        assert duplicate_invite.status_code == 409
         listed_invites = client.get(
             f"/v1/workspaces/{workspace['id']}/invites", headers=owner
         )
@@ -518,3 +524,28 @@ def test_revoked_invite_cannot_be_accepted(tmp_path):
             f"/v1/workspaces/{workspace['id']}/audit-events", headers=owner
         ).json()
         assert any(event["action"] == "invite.revoked" for event in events)
+
+
+def test_expired_invite_is_revoked_before_reissue(tmp_path):
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "expired-owner@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Expired invite"}, headers=owner
+        ).json()
+        first = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "new-member@example.com", "role": "member"}, headers=owner,
+        )
+        assert first.status_code == 201
+        with client.app.state.session_factory() as db:
+            invite = db.get(WorkspaceInvite, first.json()["id"])
+            invite.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+            db.commit()
+        second = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "new-member@example.com", "role": "member"}, headers=owner,
+        )
+        assert second.status_code == 201
+        with client.app.state.session_factory() as db:
+            previous = db.get(WorkspaceInvite, first.json()["id"])
+            assert previous.revoked_at is not None
