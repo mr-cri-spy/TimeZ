@@ -849,3 +849,90 @@ def test_registration_email_delivery_is_rate_limited(tmp_path):
         limited = client.post("/v1/auth/register", json=payload)
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "3600"
+
+
+def test_totp_mfa_recovery_codes_and_disable_flow(tmp_path):
+    with _client(tmp_path) as client:
+        headers = _register_and_login(client, "mfa-user@example.com")
+        setup = client.post("/v1/me/mfa/setup", headers=headers)
+        assert setup.status_code == 200
+        secret = setup.json()["secret"]
+        assert setup.json()["otpauth_url"].startswith("otpauth://totp/")
+        with client.app.state.session_factory() as db:
+            user = db.scalar(select(User).where(User.email == "mfa-user@example.com"))
+            assert user is not None
+            assert user.totp_secret_encrypted != secret
+            assert user.mfa_enabled_at is None
+
+        confirmed = client.post(
+            "/v1/me/mfa/confirm",
+            json={"code": api_module._totp_code(secret)},
+            headers=headers,
+        )
+        assert confirmed.status_code == 200
+        recovery_codes = confirmed.json()["recovery_codes"]
+        assert len(recovery_codes) == 10
+        assert all(len(code.replace("-", "")) == 24 for code in recovery_codes)
+        status = client.get("/v1/me/mfa/status", headers=headers)
+        assert status.json() == {
+            "enabled": True, "setup_pending": False, "recovery_codes_remaining": 10,
+        }
+
+        challenge = client.post(
+            "/v1/auth/token",
+            json={"email": "mfa-user@example.com", "password": "a-very-long-test-password"},
+        )
+        assert challenge.status_code == 200
+        assert challenge.json()["mfa_required"] is True
+        assert challenge.json()["access_token"] is None
+        challenge_token = challenge.json()["challenge_token"]
+        recovered = client.post(
+            "/v1/auth/mfa/verify",
+            json={"challenge_token": challenge_token, "recovery_code": recovery_codes[0]},
+        )
+        assert recovered.status_code == 200
+        recovered_headers = {
+            "Authorization": f"Bearer {recovered.json()['access_token']}"
+        }
+        assert client.get("/v1/me", headers=recovered_headers).status_code == 200
+        assert client.get("/v1/me/mfa/status", headers=recovered_headers).json()[
+            "recovery_codes_remaining"
+        ] == 9
+
+        second_challenge = client.post(
+            "/v1/auth/token",
+            json={"email": "mfa-user@example.com", "password": "a-very-long-test-password"},
+        ).json()
+        replay = client.post(
+            "/v1/auth/mfa/verify",
+            json={
+                "challenge_token": second_challenge["challenge_token"],
+                "recovery_code": recovery_codes[0],
+            },
+        )
+        assert replay.status_code == 401
+        verified = client.post(
+            "/v1/auth/mfa/verify",
+            json={
+                "challenge_token": second_challenge["challenge_token"],
+                "code": api_module._totp_code(secret),
+            },
+        )
+        assert verified.status_code == 200
+        verified_headers = {"Authorization": f"Bearer {verified.json()['access_token']}"}
+        disabled = client.post(
+            "/v1/me/mfa/disable",
+            json={
+                "password": "a-very-long-test-password",
+                "code": api_module._totp_code(secret),
+            },
+            headers=verified_headers,
+        )
+        assert disabled.status_code == 204
+        assert client.get("/v1/me", headers=verified_headers).status_code == 401
+        password_login = client.post(
+            "/v1/auth/token",
+            json={"email": "mfa-user@example.com", "password": "a-very-long-test-password"},
+        )
+        assert password_login.status_code == 200
+        assert password_login.json()["mfa_required"] is False
