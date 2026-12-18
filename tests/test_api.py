@@ -651,13 +651,12 @@ def test_session_center_lists_and_revokes_only_own_sessions(tmp_path):
 
 def test_failed_login_is_visible_without_exposing_identifiers(tmp_path):
     with _client(tmp_path) as client:
-        _register_and_login(client, "security-events@example.com")
+        headers = _register_and_login(client, "security-events@example.com")
         failed = client.post(
             "/v1/auth/token",
             json={"email": "security-events@example.com", "password": "wrong-password"},
         )
         assert failed.status_code == 401
-        headers = _register_and_login(client, "security-events@example.com")
         events = client.get("/v1/me/security-events", headers=headers)
         assert events.status_code == 200
         failure = next(item for item in events.json() if item["event_type"] == "login.failed")
