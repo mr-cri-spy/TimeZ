@@ -3,6 +3,9 @@ const state = {
   token: sessionStorage.getItem("timez_token"),
   refreshToken: sessionStorage.getItem("timez_refresh_token"),
   refreshPromise: null,
+  authGeneration: 0,
+  workspaceGeneration: 0,
+  inviteTokens: {},
   user: null,
   workspaces: [],
   workspaceId: null,
@@ -28,41 +31,56 @@ function setError(id, message = "") {
 }
 
 async function api(path, options = {}, allowRefresh = true) {
+  const authGeneration = state.authGeneration;
+  const requestToken = state.token;
   const headers = { Accept: "application/json", ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   if (options.body) {
     headers["Content-Type"] = "application/json";
     if (typeof options.body !== "string") options.body = JSON.stringify(options.body);
   }
   const response = await fetch(path, { ...options, headers });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (response.status === 401 && authGeneration !== state.authGeneration) {
+    const stale = new Error("Authentication changed; retry this action.");
+    stale.status = 401;
+    throw stale;
+  }
   if (response.status === 401 && allowRefresh && state.refreshToken &&
       path !== "/v1/auth/token" && path !== "/v1/auth/refresh") {
+    const refreshToken = state.refreshToken;
     try {
-      if (!state.refreshPromise) {
-        state.refreshPromise = (async () => {
+      if (!state.refreshPromise || state.refreshPromise.generation !== authGeneration) {
+        const promise = (async () => {
           const refreshed = await fetch("/v1/auth/refresh", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: state.refreshToken }),
+            body: JSON.stringify({ refresh_token: refreshToken }),
           });
           if (!refreshed.ok) throw new Error("Refresh rejected");
           const pair = await refreshed.json();
+          if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
+            throw new Error("Authentication changed during refresh");
+          }
           state.token = pair.access_token;
           state.refreshToken = pair.refresh_token;
           sessionStorage.setItem("timez_token", state.token);
           sessionStorage.setItem("timez_refresh_token", state.refreshToken);
         })();
+        state.refreshPromise = { generation: authGeneration, promise };
       }
-      try { await state.refreshPromise; }
-      finally { state.refreshPromise = null; }
+      const pending = state.refreshPromise;
+      await pending.promise;
+      if (state.authGeneration !== authGeneration) throw new Error("Authentication changed");
       return api(path, options, false);
     } catch {
-      signOut(false, false);
-      throw new Error("Your session expired. Please sign in again.");
+      if (state.authGeneration === authGeneration) signOut(false, false);
+      throw new Error("Your session expired or changed. Please sign in again.");
+    } finally {
+      if (state.refreshPromise?.generation === authGeneration) state.refreshPromise = null;
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && state.token) signOut(false, false);
+    if (response.status === 401 && state.token && state.authGeneration === authGeneration) signOut(false, false);
     const detail = payload?.detail;
     const error = new Error(
       typeof detail === "string" ? detail : `Request failed (${response.status})`,
@@ -85,15 +103,36 @@ function showAuth() {
 
 async function signOut(showMessage = true, revoke = true) {
   if (revoke && state.token) {
-    try { await api("/v1/auth/logout", { method: "POST" }, true); } catch {}
+    const generation = state.authGeneration;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch("/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.token}` },
+        signal: controller.signal,
+      });
+      if (response.status !== 204) throw new Error("Server did not confirm session revocation");
+    } catch {
+      if (showMessage) toast("Could not confirm server logout. Your session is still active; please retry.");
+      return false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    if (state.authGeneration !== generation) return false;
   }
+  state.authGeneration += 1;
+  state.refreshPromise = null;
   state.token = null;
   state.refreshToken = null;
+  state.inviteTokens = {};
+  state.workspaceGeneration += 1;
   sessionStorage.removeItem("timez_token");
   sessionStorage.removeItem("timez_refresh_token");
   state.workspaceId = null;
   showAuth();
-  if (showMessage) toast("Signed out");
+  if (showMessage) toast("Signed out; server revocation confirmed");
+  return true;
 }
 
 function setAuthMode(register) {
@@ -487,6 +526,8 @@ $("auth-form").addEventListener("submit", async (event) => {
       await api("/v1/auth/register", { method: "POST", body: { email, password } });
     }
     const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
+    state.authGeneration += 1;
+    state.refreshPromise = null;
     state.token = result.access_token;
     state.refreshToken = result.refresh_token;
     sessionStorage.setItem("timez_token", state.token);
@@ -658,8 +699,14 @@ async function boot() {
     showApp();
     await loadWorkspaces();
   } catch (error) {
-    signOut(false);
-    if (error.message) setError("auth-error", error.message);
+    if (!state.token || error.status === 401) {
+      if (state.token) signOut(false, false);
+      showAuth();
+      if (error.message) setError("auth-error", error.message);
+    } else {
+      showApp();
+      toast("Signed in, but workspace data could not load. Use Refresh to retry.");
+    }
   }
 }
 
