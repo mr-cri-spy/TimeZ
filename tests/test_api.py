@@ -823,3 +823,18 @@ def test_resend_verification_rotates_one_time_token(tmp_path, monkeypatch):
         assert first != second
         assert client.post("/v1/auth/verify-email", json={"token": first}).status_code == 400
         assert client.post("/v1/auth/verify-email", json={"token": second}).status_code == 200
+
+
+def test_production_requires_tls_email_delivery(tmp_path, monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.setenv("TIMEZ_ALLOWED_HOSTS", "timez.example.test,localhost")
+    monkeypatch.setenv("TIMEZ_SMTP_HOST", "smtp.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_FROM", "no-reply@example.test")
+    monkeypatch.setenv("TIMEZ_PUBLIC_URL", "https://timez.example.test")
+    monkeypatch.setenv("TIMEZ_SMTP_STARTTLS", "0")
+    monkeypatch.delenv("TIMEZ_SMTP_USE_SSL", raising=False)
+    with pytest.raises(RuntimeError, match="requires SMTP TLS"):
+        create_app(
+            "postgresql+psycopg://timez:unused@localhost/timez",
+            jwt_secret=SECRET, create_schema=False,
+        )
