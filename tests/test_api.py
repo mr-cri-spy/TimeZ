@@ -129,7 +129,8 @@ def test_alembic_upgrade_creates_hosted_schema(tmp_path, monkeypatch):
         expected = {
             "users", "workspaces", "workspace_memberships", "workspace_projects",
             "workspace_forecasts", "workspace_audit_events", "workspace_actuals",
-            "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites", "security_events",
+            "auth_sessions", "refresh_tokens", "login_attempts", "workspace_invites",
+            "security_events",
         }
         assert expected.issubset(names)
     finally:
@@ -693,7 +694,8 @@ def test_session_center_is_user_scoped(tmp_path):
         ).status_code == 404
         first_events = client.get("/v1/me/security-events", headers=first).json()
         second_events = client.get("/v1/me/security-events", headers=second).json()
-        assert {item["event_type"] for item in first_events} == {"account.registered", "login.succeeded"}
-        assert {item["event_type"] for item in second_events} == {"account.registered", "login.succeeded"}
+        expected_events = {"account.registered", "login.succeeded"}
+        assert {item["event_type"] for item in first_events} == expected_events
+        assert {item["event_type"] for item in second_events} == expected_events
         assert client.post("/v1/auth/logout-all", headers=first).status_code == 204
         assert client.get("/v1/me", headers=second).status_code == 200
