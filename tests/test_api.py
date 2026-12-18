@@ -1103,3 +1103,14 @@ def test_totp_mfa_enrollment_expiry_and_recovery_code_rotation(tmp_path):
 def test_totp_implementation_matches_rfc6238_sha1_vector():
     secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     assert api_module._totp_code(secret, 1) == "287082"
+
+
+def test_production_requires_a_valid_mfa_encryption_key(monkeypatch):
+    monkeypatch.setenv("TIMEZ_ENV", "production")
+    monkeypatch.delenv("TIMEZ_MFA_ENCRYPTION_KEY", raising=False)
+    database_url = "postgresql+psycopg://timez:unused@localhost/timez"
+    with pytest.raises(RuntimeError, match="TIMEZ_MFA_ENCRYPTION_KEY"):
+        create_app(database_url, jwt_secret=SECRET, create_schema=False)
+    monkeypatch.setenv("TIMEZ_MFA_ENCRYPTION_KEY", "not-a-fernet-key")
+    with pytest.raises(RuntimeError, match="valid Fernet key"):
+        create_app(database_url, jwt_secret=SECRET, create_schema=False)
