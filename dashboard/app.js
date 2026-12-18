@@ -6,6 +6,7 @@ const state = {
   authGeneration: 0,
   workspaceGeneration: 0,
   inviteTokens: {},
+  pendingInviteToken: localStorage.getItem("timez_pending_invite"),
   user: null,
   workspaces: [],
   workspaceId: null,
@@ -261,6 +262,7 @@ async function loadWorkspaces() {
   const select = $("workspace-select");
   clearSelect(select, "Choose workspace");
   state.workspaces.forEach((workspace) => option(select, workspace.id, workspace.name));
+  if (!state.workspaces.length && state.pendingInviteToken) return;
   if (!state.workspaces.length) {
     const name = window.prompt("Create your first TimeZ workspace:");
     if (name?.trim()) {
@@ -274,6 +276,60 @@ async function loadWorkspaces() {
     state.workspaceId = state.workspaces[0].id;
     select.value = state.workspaceId;
     await loadWorkspace();
+  }
+}
+
+async function acceptPendingInvite() {
+  const token = state.pendingInviteToken;
+  if (!token || !state.user) return;
+  const authGeneration = state.authGeneration;
+  const existingWorkspaceIds = new Set(state.workspaces.map((workspace) => workspace.id));
+  try {
+    const accepted = await api("/v1/invites/accept", {
+      method: "POST", body: { token },
+    });
+    if (authGeneration !== state.authGeneration || state.pendingInviteToken !== token) return;
+    state.pendingInviteToken = null;
+    localStorage.removeItem("timez_pending_invite");
+    state.workspaces = await api("/v1/workspaces");
+    if (authGeneration !== state.authGeneration) return;
+    clearSelect($("workspace-select"), "Choose workspace");
+    state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+    const joined = state.workspaces.find((workspace) => workspace.id === accepted.workspace_id);
+    if (joined) {
+      state.workspaceId = joined.id;
+      $("workspace-select").value = joined.id;
+      await loadWorkspace();
+    }
+    toast("Workspace invitation accepted");
+  } catch (error) {
+    if (authGeneration !== state.authGeneration) return;
+    if (error.status === 403) {
+      toast("This invitation is for a different email. Sign out and sign in with the invited email address.");
+    } else if (error.status === 409) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+      try {
+        state.workspaces = await api("/v1/workspaces");
+        clearSelect($("workspace-select"), "Choose workspace");
+        state.workspaces.forEach((workspace) => option($("workspace-select"), workspace.id, workspace.name));
+        const newlyJoined = state.workspaces.find((workspace) => !existingWorkspaceIds.has(workspace.id));
+        if (newlyJoined) {
+          state.workspaceId = newlyJoined.id;
+          $("workspace-select").value = newlyJoined.id;
+          await loadWorkspace();
+          toast("Workspace invitation accepted in another tab");
+        } else {
+          toast("This invitation was already used or you are already a workspace member.");
+        }
+      } catch { toast("Invitation status could not be refreshed. Reload the dashboard."); }
+    } else if ([404, 410].includes(error.status)) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+      setError("auth-error", error.message);
+    } else {
+      toast("Invitation acceptance could not complete. It will be retried after your next sign-in.");
+    }
   }
 }
 
@@ -505,31 +561,49 @@ function applyRoleControls() {
 
 function renderInviteToken() {
   const canManage = ["owner", "admin"].includes(state.workspaceRole);
-  const token = canManage ? state.inviteTokens[state.workspaceId] : null;
+  const invite = canManage ? state.inviteTokens[state.workspaceId] : null;
   const box = $("invite-result");
   box.replaceChildren();
-  box.classList.toggle("hidden", !token);
-  if (!token) return;
-  box.append(createNode("p", "", "Copy this one-time invite token and share it through your trusted channel. It cannot be retrieved again."));
-  const row = createNode("div", "invite-token-row");
-  const input = document.createElement("input");
-  input.readOnly = true;
-  input.value = token;
-  input.setAttribute("aria-label", "Invite token");
-  const copy = createNode("button", "secondary", "Copy");
-  copy.type = "button";
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(token); toast("Invite token copied"); }
-    catch { input.select(); toast("Select and copy the token"); }
-  });
+  box.classList.toggle("hidden", !invite);
+  if (!invite) return;
+  if (invite.delivery_status === "sent" || !invite.token) {
+    box.append(createNode("p", "", `Invitation email sent to ${invite.email}. The raw invitation token is not exposed after successful delivery.`));
+  } else {
+    box.append(createNode("p", "", "Email delivery was unavailable. Copy this one-time invitation token and share it through a trusted channel."));
+    const row = createNode("div", "invite-token-row");
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = invite.token;
+    input.setAttribute("aria-label", "Invite token");
+    const copy = createNode("button", "secondary", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(invite.token); toast("Invite token copied"); }
+      catch { input.select(); toast("Select and copy the token"); }
+    });
+    row.append(input, copy);
+    box.append(row);
+    const linkRow = createNode("div", "invite-token-row");
+    const linkInput = document.createElement("input");
+    linkInput.readOnly = true;
+    linkInput.value = `${window.location.origin}${window.location.pathname}${window.location.search}#accept_invite=${encodeURIComponent(invite.token)}`;
+    linkInput.setAttribute("aria-label", "Shareable invitation link");
+    const copyLink = createNode("button", "secondary", "Copy link");
+    copyLink.type = "button";
+    copyLink.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(linkInput.value); toast("Invitation link copied"); }
+      catch { linkInput.select(); toast("Select and copy the invitation link"); }
+    });
+    linkRow.append(linkInput, copyLink);
+    box.append(linkRow);
+  }
   const dismiss = createNode("button", "secondary", "Dismiss");
   dismiss.type = "button";
   dismiss.addEventListener("click", () => {
     delete state.inviteTokens[state.workspaceId];
     renderInviteToken();
   });
-  row.append(input, copy, dismiss);
-  box.append(row);
+  box.append(dismiss);
 }
 
 async function loadTeam() {
@@ -606,7 +680,24 @@ async function loadTeam() {
       const row = createNode("div", "team-row");
       const person = createNode("div", "team-person");
       person.append(createNode("strong", "", invite.email));
-      person.append(createNode("small", "", `${invite.role} · expires ${dateLabel(invite.expires_at)}`));
+      person.append(createNode("small", "", `${invite.role} · email ${invite.delivery_status} · expires ${dateLabel(invite.expires_at)}`));
+      if (state.workspaceRole === "owner" || invite.role !== "admin") {
+        const resend = createNode("button", "secondary", "Resend");
+        resend.type = "button";
+        resend.addEventListener("click", async () => {
+          try {
+            const updated = await api(`/v1/workspaces/${workspaceId}/invites/${invite.id}/resend`,
+              { method: "POST" });
+            state.inviteTokens[workspaceId] = updated;
+            renderInviteToken();
+            await loadTeam();
+            renderInviteToken();
+            await loadAudit();
+            toast(updated.delivery_status === "sent" ? "Invitation email resent" : "New manual invite token created");
+          } catch (error) { toast(error.message); }
+        });
+        row.append(resend);
+      }
       const revoke = createNode("button", "secondary", "Revoke");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
@@ -804,8 +895,18 @@ async function handleAuthLink() {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const verifyToken = params.get("verify_email");
   const resetToken = params.get("reset_password");
-  if (!verifyToken && !resetToken) return;
+  const inviteToken = params.get("accept_invite");
+  if (!verifyToken && !resetToken && !inviteToken) return;
   window.history.replaceState({}, "", window.location.pathname + window.location.search);
+  if (inviteToken) {
+    state.pendingInviteToken = inviteToken;
+    localStorage.setItem("timez_pending_invite", inviteToken);
+    if (!state.token && !readCookie("timez_csrf")) {
+      showAuth();
+      $("auth-info").textContent = "You have a workspace invitation. Sign in or create an account using the invited email address.";
+    }
+    return;
+  }
   showAuth();
   if (verifyToken) {
     try {
@@ -945,14 +1046,14 @@ $("invite-form").addEventListener("submit", async (event) => {
     });
     if (authGeneration !== state.authGeneration) return;
     $("invite-email").value = "";
-    state.inviteTokens[workspaceId] = invite.token;
+    state.inviteTokens[workspaceId] = invite;
     if (state.workspaceId === workspaceId) {
       renderInviteToken();
       await loadTeam();
       if (authGeneration !== state.authGeneration) return;
       renderInviteToken();
       await loadAudit();
-      toast("Invite created");
+      toast(invite.delivery_status === "sent" ? "Invitation email sent" : "Invite created; share the token manually");
     }
   } catch (error) {
     if (authGeneration === state.authGeneration && state.workspaceId === workspaceId) {
@@ -964,10 +1065,15 @@ $("accept-invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const authGeneration = state.authGeneration;
   try {
+    const submittedToken = $("accept-invite-token").value.trim();
     const accepted = await api("/v1/invites/accept", {
-      method: "POST", body: { token: $("accept-invite-token").value.trim() },
+      method: "POST", body: { token: submittedToken },
     });
     if (authGeneration !== state.authGeneration) return;
+    if (state.pendingInviteToken === submittedToken) {
+      state.pendingInviteToken = null;
+      localStorage.removeItem("timez_pending_invite");
+    }
     $("accept-invite-token").value = "";
     toast("Invitation accepted. Loading your workspace…");
     try {
@@ -1108,6 +1214,7 @@ async function boot() {
     await loadWorkspaces();
     if (generation !== state.authGeneration) return;
     await loadSecurity();
+    await acceptPendingInvite();
   } catch (error) {
     if (generation !== state.authGeneration) return;
     if (!state.token || error.status === 401) {
@@ -1127,4 +1234,9 @@ const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.h
 handleAuthLink();
 renderDraftTasks();
 if ((state.token || readCookie("timez_csrf")) && !hasAuthLink) boot();
-else showAuth();
+else {
+  showAuth();
+  if (state.pendingInviteToken && !hasAuthLink) {
+    $("auth-info").textContent = "You have a pending workspace invitation. Sign in or create an account using the invited email address.";
+  }
+}

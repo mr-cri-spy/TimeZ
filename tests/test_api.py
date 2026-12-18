@@ -3,6 +3,7 @@ import json
 import logging
 import pytest
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
 
@@ -1114,3 +1115,87 @@ def test_production_requires_a_valid_mfa_encryption_key(monkeypatch):
     monkeypatch.setenv("TIMEZ_MFA_ENCRYPTION_KEY", "not-a-fernet-key")
     with pytest.raises(RuntimeError, match="valid Fernet key"):
         create_app(database_url, jwt_secret=SECRET, create_schema=False)
+
+
+def test_invite_email_delivery_hides_raw_token_and_resend_rotates_token(tmp_path, monkeypatch):
+    sent_messages = []
+
+    def fake_send(recipient, subject, body):
+        sent_messages.append((recipient, subject, body))
+
+    monkeypatch.setattr(api_module, "_send_email", fake_send)
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "invite-sender@example.com")
+        invited = _register_and_login(client, "invitee@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Email invitations"}, headers=owner
+        ).json()
+        created = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "invitee@example.com", "role": "member"}, headers=owner,
+        )
+        assert created.status_code == 201
+        assert created.json()["delivery_status"] == "sent"
+        assert created.json()["token"] is None
+        assert sent_messages[-1][0] == "invitee@example.com"
+        assert "Invitation to join Email invitations" in sent_messages[-1][1]
+        assert "accept_invite=" in sent_messages[-1][2]
+        invite_id = created.json()["id"]
+        link = next(
+            line.split("Accept the invitation: ", 1)[1]
+            for line in sent_messages[-1][2].splitlines()
+            if line.startswith("Accept the invitation: ")
+        )
+        first_token = parse_qs(urlsplit(link).fragment)["accept_invite"][0]
+        listed = client.get(
+            f"/v1/workspaces/{workspace['id']}/invites", headers=owner
+        ).json()
+        assert listed[0]["delivery_status"] == "sent"
+        assert listed[0]["token"] is None
+
+        resent = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites/{invite_id}/resend",
+            headers=owner,
+        )
+        assert resent.status_code == 200
+        assert resent.json()["delivery_status"] == "sent"
+        assert resent.json()["token"] is None
+        link = next(
+            line.split("Accept the invitation: ", 1)[1]
+            for line in sent_messages[-1][2].splitlines()
+            if line.startswith("Accept the invitation: ")
+        )
+        second_token = parse_qs(urlsplit(link).fragment)["accept_invite"][0]
+        assert second_token != first_token
+        old_token = client.post(
+            "/v1/invites/accept", json={"token": first_token}, headers=invited
+        )
+        assert old_token.status_code == 404
+        accepted = client.post(
+            "/v1/invites/accept", json={"token": second_token}, headers=invited
+        )
+        assert accepted.status_code == 200
+
+
+def test_invite_email_failure_returns_manual_token_once(tmp_path, monkeypatch):
+    def failed_send(*_args):
+        raise RuntimeError("SMTP is unavailable")
+
+    monkeypatch.setattr(api_module, "_send_email", failed_send)
+    with _client(tmp_path) as client:
+        owner = _register_and_login(client, "manual-sender@example.com")
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Manual invitation"}, headers=owner
+        ).json()
+        invite = client.post(
+            f"/v1/workspaces/{workspace['id']}/invites",
+            json={"email": "manual-target@example.com", "role": "member"}, headers=owner,
+        )
+        assert invite.status_code == 201
+        assert invite.json()["delivery_status"] == "manual"
+        assert invite.json()["token"]
+        listed = client.get(
+            f"/v1/workspaces/{workspace['id']}/invites", headers=owner
+        ).json()
+        assert listed[0]["delivery_status"] == "manual"
+        assert listed[0]["token"] is None

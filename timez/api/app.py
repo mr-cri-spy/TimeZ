@@ -130,6 +130,7 @@ class InviteOutput(BaseModel):
     email: EmailStr
     role: str
     expires_at: datetime
+    delivery_status: str = "manual"
     token: str | None = None
 
 
@@ -476,6 +477,29 @@ def _email_link(token: str, action: str) -> str:
     return f"{base}/#{action}={quote(token, safe='')}"
 
 
+def _deliver_workspace_invite_email(
+    invite: WorkspaceInvite, workspace: Workspace, inviter: User, raw_token: str,
+) -> bool:
+    link = _email_link(raw_token, "accept_invite")
+    body = (
+        f"{inviter.email} invited you to join the TimeZ workspace "
+        f"\"{workspace.name}\" as {invite.role}.\n\n"
+        f"Accept the invitation: {link}\n\n"
+        "Sign in or create an account using the invited email address. "
+        "The invitation expires in seven days and can only be used once."
+    )
+    try:
+        _send_email(
+            invite.email, f"Invitation to join {workspace.name} on TimeZ", body,
+        )
+    except Exception as exc:
+        logger.warning(
+            "workspace invite email delivery failed (%s)", type(exc).__name__,
+        )
+        return False
+    return True
+
+
 def _email_action_allowed(
     db: Session, purpose: str, subject_hash: str, ip_hash: str, now: datetime,
 ) -> bool:
@@ -762,7 +786,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         engine.dispose()
 
     app = FastAPI(
-        title="TimeZ API", version="0.14.0", lifespan=lifespan,
+        title="TimeZ API", version="0.15.0", lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
@@ -847,7 +871,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "service": "timez-api", "version": "0.14.0"}
+        return {"status": "ok", "service": "timez-api", "version": "0.15.0"}
 
     @app.get("/ready")
     def readiness():
@@ -1638,7 +1662,8 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         raw_token = secrets.token_urlsafe(32)
         invite = WorkspaceInvite(
             id=str(uuid.uuid4()), workspace_id=workspace_id, email=email,
-            role=data.role, token_hash=_hash_token(raw_token), invited_by=user.id,
+            role=data.role, delivery_status="pending",
+            token_hash=_hash_token(raw_token), invited_by=user.id,
             expires_at=now + timedelta(days=7),
         )
         db.add(invite)
@@ -1649,9 +1674,79 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         except IntegrityError:
             db.rollback()
             raise HTTPException(status_code=409, detail="An active invite already exists") from None
+        email_sent = _deliver_workspace_invite_email(invite, workspace, user, raw_token)
+        invite.delivery_status = "sent" if email_sent else "manual"
+        action = "invite.email_sent" if email_sent else "invite.email_failed"
+        _audit(db, workspace_id, user.id, action, "invite", invite.id,
+               {"delivery_status": invite.delivery_status})
+        _record_security_event(
+            db, action, user_id=user.id, details={"workspace_id": workspace_id},
+        )
+        db.commit()
         return InviteOutput(
             id=invite.id, email=invite.email, role=invite.role,
-            expires_at=invite.expires_at, token=raw_token,
+            expires_at=invite.expires_at, delivery_status=invite.delivery_status,
+            token=None if email_sent else raw_token,
+        )
+
+    @app.post("/v1/workspaces/{workspace_id}/invites/{invite_id}/resend",
+              response_model=InviteOutput)
+    def resend_invite(
+        workspace_id: str, invite_id: str,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        membership = _require_roles(db, workspace_id, user.id, {"owner", "admin"})
+        invite = db.scalar(select(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite_id,
+            WorkspaceInvite.workspace_id == workspace_id,
+        ).with_for_update())
+        if invite is None:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        now = datetime.now(timezone.utc)
+        if (
+            invite.accepted_at is not None or invite.revoked_at is not None
+            or _as_utc(invite.expires_at) <= now
+        ):
+            raise HTTPException(status_code=409, detail="Invite is no longer active")
+        if membership.role == "admin" and invite.role == "admin":
+            raise HTTPException(status_code=403, detail="Only owners can resend admin invitations")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        raw_token = secrets.token_urlsafe(32)
+        next_expiry = now + timedelta(days=7)
+        rotated = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.token_hash == invite.token_hash,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ).values(
+            token_hash=_hash_token(raw_token), expires_at=next_expiry,
+            delivery_status="pending",
+        ).execution_options(synchronize_session=False))
+        if rotated.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite changed; reload and try again")
+        invite.token_hash = _hash_token(raw_token)
+        invite.expires_at = next_expiry
+        invite.delivery_status = "pending"
+        _audit(db, workspace_id, user.id, "invite.resent", "invite", invite.id,
+               {"email": invite.email})
+        db.commit()
+        email_sent = _deliver_workspace_invite_email(invite, workspace, user, raw_token)
+        invite.delivery_status = "sent" if email_sent else "manual"
+        action = "invite.email_sent" if email_sent else "invite.email_failed"
+        _audit(db, workspace_id, user.id, action, "invite", invite.id,
+               {"delivery_status": invite.delivery_status})
+        _record_security_event(
+            db, action, user_id=user.id, details={"workspace_id": workspace_id},
+        )
+        db.commit()
+        return InviteOutput(
+            id=invite.id, email=invite.email, role=invite.role,
+            expires_at=invite.expires_at, delivery_status=invite.delivery_status,
+            token=None if email_sent else raw_token,
         )
 
     @app.get("/v1/workspaces/{workspace_id}/members",
@@ -1683,6 +1778,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         ).order_by(WorkspaceInvite.created_at.desc())).all()
         return [InviteOutput(
             id=row.id, email=row.email, role=row.role, expires_at=row.expires_at,
+            delivery_status=row.delivery_status,
         ) for row in rows]
 
     @app.post("/v1/invites/accept", response_model=MemberOutput)

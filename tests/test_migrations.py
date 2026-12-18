@@ -47,7 +47,7 @@ def test_full_alembic_chain_creates_security_center(tmp_path, monkeypatch):
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
             ).scalar_one()
-        assert revision == "0006_totp_mfa"
+        assert revision == "0007_invite_delivery"
     finally:
         engine.dispose()
 

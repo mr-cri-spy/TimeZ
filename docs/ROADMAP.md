@@ -13,7 +13,8 @@
 - [x] v0.11 — account security center: session inventory/revocation, sign-out-all, privacy-preserving security events, 180-day retention, and migration tests.
 - [x] v0.12 — verified email, SMTP delivery, one-time password recovery, and session revocation on credential reset.
 - [x] v0.13 — HttpOnly browser access/refresh cookies, same-origin enforcement, double-submit CSRF protection, and dashboard migration off JavaScript-readable bearer tokens.
-- [ ] v0.14 — encrypted TOTP MFA, replay prevention, single-use recovery codes, and MFA account controls.
+- [x] v0.14 — encrypted TOTP MFA, replay prevention, single-use recovery codes, and MFA account controls.
+- [ ] v0.15 — SMTP workspace invitation delivery, one-time emailed acceptance links, delivery-state visibility, and safe resend/token rotation.
 - [ ] v1.0 — independently security-reviewed, documented, observable production release.
 
-Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: MFA, invite delivery, broader policy-based RBAC, comprehensive authentication/security audit coverage, external backup/restore verification, and independent penetration testing remain required before public production. Token revocation, login throttling, and owner/admin/member workspace permissions are implemented in v0.9.
+Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: broader policy-based RBAC, comprehensive authentication/security audit coverage, external backup/restore verification, and independent penetration testing remain required before public production. Token revocation, login throttling, and owner/admin/member workspace permissions are implemented in v0.9.

@@ -186,6 +186,9 @@ class WorkspaceInvite(Base):
     )
     email: Mapped[str] = mapped_column(String(320), index=True)
     role: Mapped[str] = mapped_column(String(20))
+    delivery_status: Mapped[str] = mapped_column(
+        String(20), default="manual", server_default="manual"
+    )
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     invited_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
