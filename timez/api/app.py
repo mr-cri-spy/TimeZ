@@ -1241,6 +1241,235 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             for row in rows
         ]
 
+    @app.get("/v1/me/mfa/status")
+    def mfa_status(
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        remaining = db.scalar(select(func.count(MfaRecoveryCode.id)).where(
+            MfaRecoveryCode.user_id == user.id,
+            MfaRecoveryCode.used_at.is_(None),
+        )) or 0
+        return {
+            "enabled": user.mfa_enabled_at is not None,
+            "setup_pending": user.totp_secret_encrypted is not None
+            and user.mfa_enabled_at is None,
+            "recovery_codes_remaining": remaining,
+        }
+
+    @app.post("/v1/me/mfa/setup")
+    def setup_mfa(
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        if user.mfa_enabled_at is not None:
+            raise HTTPException(status_code=409, detail="MFA is already enabled")
+        secret = base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+        user.totp_secret_encrypted = _mfa_fernet(request).encrypt(
+            secret.encode("ascii")
+        ).decode("ascii")
+        _record_security_event(
+            db, "mfa.setup_started", user_id=user.id,
+        )
+        db.commit()
+        label = quote(f"TimeZ:{user.email}", safe="")
+        issuer = quote("TimeZ", safe="")
+        uri = (
+            f"otpauth://totp/{label}?secret={secret}&issuer={issuer}"
+            "&algorithm=SHA1&digits=6&period=30"
+        )
+        return {"secret": secret, "otpauth_url": uri}
+
+    @app.post("/v1/me/mfa/confirm")
+    def confirm_mfa(
+        data: MfaConfirmInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        if user.mfa_enabled_at is not None:
+            raise HTTPException(status_code=409, detail="MFA is already enabled")
+        if not user.totp_secret_encrypted:
+            raise HTTPException(status_code=409, detail="Start MFA setup first")
+        try:
+            secret = _mfa_fernet(request).decrypt(
+                user.totp_secret_encrypted.encode("ascii")
+            ).decode("ascii")
+        except InvalidToken:
+            raise HTTPException(status_code=500, detail="MFA secret cannot be decrypted") from None
+        if not _verify_totp(secret, data.code):
+            raise HTTPException(status_code=400, detail="Invalid authenticator code")
+        now = datetime.now(timezone.utc)
+        user.mfa_enabled_at = now
+        db.execute(delete(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == user.id
+        ).execution_options(synchronize_session=False))
+        recovery_codes = [secrets.token_hex(6).upper() for _ in range(10)]
+        for code in recovery_codes:
+            db.add(MfaRecoveryCode(
+                id=str(uuid.uuid4()), user_id=user.id,
+                code_hash=_hash_token(code),
+            ))
+        _record_security_event(
+            db, "mfa.enabled", user_id=user.id,
+            details={"recovery_codes_issued": len(recovery_codes)},
+        )
+        db.commit()
+        formatted = [f"{code[:4]}-{code[4:8]}-{code[8:]}" for code in recovery_codes]
+        return {"enabled": True, "recovery_codes": formatted}
+
+    @app.post("/v1/auth/mfa/verify", response_model=LoginOutput)
+    def verify_mfa(
+        data: MfaVerifyInput,
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        if bool(data.code) == bool(data.recovery_code):
+            raise HTTPException(
+                status_code=422, detail="Provide exactly one authenticator or recovery code"
+            )
+        try:
+            payload = jwt.decode(
+                data.challenge_token, _secret(request), algorithms=["HS256"],
+                issuer="timez-api",
+                options={"require": ["exp", "iat", "sub", "jti", "purpose", "iss"]},
+            )
+            if payload.get("purpose") != "mfa_challenge":
+                raise ValueError("wrong token purpose")
+            user_id = payload.get("sub")
+            jti = payload.get("jti")
+            if not isinstance(user_id, str) or not isinstance(jti, str):
+                raise ValueError("invalid challenge claims")
+        except (jwt.InvalidTokenError, ValueError, RuntimeError):
+            raise HTTPException(status_code=401, detail="MFA challenge is invalid or expired") from None
+        challenge = db.scalar(select(MfaChallenge).where(
+            MfaChallenge.token_hash == _hash_token(jti),
+            MfaChallenge.user_id == user_id,
+        ).with_for_update())
+        now = datetime.now(timezone.utc)
+        if (
+            challenge is None or challenge.used_at is not None
+            or _as_utc(challenge.expires_at) <= now or challenge.attempts >= 5
+        ):
+            raise HTTPException(status_code=401, detail="MFA challenge is invalid or expired")
+        user = db.get(User, user_id)
+        if user is None or user.mfa_enabled_at is None or not user.totp_secret_encrypted:
+            raise HTTPException(status_code=401, detail="MFA challenge is invalid or expired")
+        method = "totp"
+        valid = False
+        recovery = None
+        if data.code:
+            try:
+                secret = _mfa_fernet(request).decrypt(
+                    user.totp_secret_encrypted.encode("ascii")
+                ).decode("ascii")
+            except InvalidToken:
+                raise HTTPException(status_code=500, detail="MFA secret cannot be decrypted") from None
+            valid = _verify_totp(secret, data.code)
+        else:
+            method = "recovery_code"
+            normalized = _normalise_recovery_code(data.recovery_code or "")
+            recovery = db.scalar(select(MfaRecoveryCode).where(
+                MfaRecoveryCode.user_id == user.id,
+                MfaRecoveryCode.code_hash == _hash_token(normalized),
+                MfaRecoveryCode.used_at.is_(None),
+            ).with_for_update())
+            valid = recovery is not None
+        if not valid:
+            challenge.attempts += 1
+            if challenge.attempts >= 5:
+                challenge.used_at = now
+            _record_security_event(
+                db, "mfa.challenge_failed", user_id=user.id,
+                details={"attempts": challenge.attempts},
+            )
+            db.commit()
+            raise HTTPException(status_code=401, detail="Invalid MFA code")
+        challenge.used_at = now
+        if recovery is not None:
+            recovery.used_at = now
+        session = AuthSession(
+            id=str(uuid.uuid4()), user_id=user.id,
+            expires_at=now + timedelta(days=30),
+        )
+        db.add(session)
+        db.flush()
+        token_pair, refresh_record = _token_pair(user.id, session, _secret(request))
+        db.add(refresh_record)
+        _record_security_event(
+            db, "login.succeeded", user_id=user.id, session_id=session.id,
+            details={"method": "password+mfa", "mfa_factor": method},
+        )
+        _record_security_event(
+            db, "mfa.challenge_succeeded", user_id=user.id,
+            session_id=session.id, details={"factor": method},
+        )
+        db.commit()
+        return LoginOutput(
+            access_token=token_pair.access_token,
+            refresh_token=token_pair.refresh_token,
+            expires_in=token_pair.expires_in,
+            refresh_expires_in=token_pair.refresh_expires_in,
+        )
+
+    @app.post("/v1/me/mfa/disable", status_code=204)
+    def disable_mfa(
+        data: MfaDisableInput,
+        request: Request,
+        user: Annotated[User, Depends(_current_user)],
+        db: Annotated[Session, Depends(_session)],
+    ):
+        if user.mfa_enabled_at is None or not user.totp_secret_encrypted:
+            raise HTTPException(status_code=409, detail="MFA is not enabled")
+        try:
+            password_valid = password_hasher.verify(user.password_hash, data.password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            password_valid = False
+        if not password_valid or bool(data.code) == bool(data.recovery_code):
+            raise HTTPException(status_code=401, detail="MFA disable verification failed")
+        try:
+            secret = _mfa_fernet(request).decrypt(
+                user.totp_secret_encrypted.encode("ascii")
+            ).decode("ascii")
+        except InvalidToken:
+            raise HTTPException(status_code=500, detail="MFA secret cannot be decrypted") from None
+        now = datetime.now(timezone.utc)
+        if data.code:
+            valid = _verify_totp(secret, data.code)
+        else:
+            normalized = _normalise_recovery_code(data.recovery_code or "")
+            recovery = db.scalar(select(MfaRecoveryCode).where(
+                MfaRecoveryCode.user_id == user.id,
+                MfaRecoveryCode.code_hash == _hash_token(normalized),
+                MfaRecoveryCode.used_at.is_(None),
+            ).with_for_update())
+            valid = recovery is not None
+            if recovery is not None:
+                recovery.used_at = now
+        if not valid:
+            raise HTTPException(status_code=401, detail="MFA disable verification failed")
+        user.mfa_enabled_at = None
+        user.totp_secret_encrypted = None
+        db.execute(delete(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == user.id
+        ).execution_options(synchronize_session=False))
+        db.execute(delete(MfaChallenge).where(
+            MfaChallenge.user_id == user.id
+        ).execution_options(synchronize_session=False))
+        sessions = db.scalars(select(AuthSession).where(
+            AuthSession.user_id == user.id,
+            AuthSession.revoked_at.is_(None),
+        )).all()
+        for session in sessions:
+            _revoke_session(db, session, now)
+        _record_security_event(
+            db, "mfa.disabled", user_id=user.id,
+            details={"sessions_revoked": len(sessions)},
+        )
+        db.commit()
+        return Response(status_code=204)
+
     @app.post("/v1/workspaces", response_model=WorkspaceOutput, status_code=201)
     def create_workspace(data: WorkspaceInput, user: Annotated[User, Depends(_current_user)],
                          db: Annotated[Session, Depends(_session)]):
