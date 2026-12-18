@@ -4,7 +4,7 @@ Revision ID: 0005_email_identity
 Revises: 0004_security_center
 """
 from alembic import op
-from sqlalchemy import Column, DateTime, ForeignKey, String, text
+from sqlalchemy import Column, DateTime, ForeignKey, String, text, text
 
 revision = "0005_email_identity"
 down_revision = "0004_security_center"
@@ -38,6 +38,12 @@ def upgrade() -> None:
         "ix_email_action_tokens_user_purpose", "email_action_tokens", ["user_id", "purpose"]
     )
     op.create_index("ix_email_action_tokens_expiry", "email_action_tokens", ["expires_at"])
+    op.create_index(
+        "uq_email_action_tokens_active", "email_action_tokens", ["user_id", "purpose"],
+        unique=True,
+        sqlite_where=text("used_at IS NULL AND revoked_at IS NULL"),
+        postgresql_where=text("used_at IS NULL AND revoked_at IS NULL"),
+    )
 
 
 def downgrade() -> None:
