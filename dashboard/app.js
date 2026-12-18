@@ -191,11 +191,13 @@ async function loadWorkspaces() {
 
 async function loadWorkspace() {
   state.workspaceId = $("workspace-select").value || state.workspaceId;
+  state.workspaceGeneration += 1;
   const role = state.workspaces.find((workspace) => workspace.id === state.workspaceId)?.role;
   state.workspaceRole = role || "member";
   $("workspace-role").textContent = state.workspaceRole === "owner" ? "Workspace owner" :
     state.workspaceRole === "admin" ? "Workspace admin" : "Workspace member";
   $("team-role-label").textContent = state.workspaceRole;
+  applyRoleControls();
   state.projectId = null;
   state.forecastId = null;
   await loadProjects();
@@ -396,10 +398,48 @@ async function loadAudit() {
   }
 }
 
+function applyRoleControls() {
+  const canWrite = ["owner", "admin"].includes(state.workspaceRole);
+  $("project-form").classList.toggle("hidden", !canWrite);
+  $("add-task").disabled = !canWrite;
+  $("save-forecast").disabled = !canWrite || !state.draftTasks.length || !state.projectId;
+  $("save-actual").disabled = !canWrite;
+}
+
+function renderInviteToken() {
+  const token = state.inviteTokens[state.workspaceId];
+  const box = $("invite-result");
+  box.replaceChildren();
+  box.classList.toggle("hidden", !token);
+  if (!token) return;
+  box.append(createNode("p", "", "Copy this one-time invite token and share it through your trusted channel. It cannot be retrieved again."));
+  const row = createNode("div", "invite-token-row");
+  const input = document.createElement("input");
+  input.readOnly = true;
+  input.value = token;
+  input.setAttribute("aria-label", "Invite token");
+  const copy = createNode("button", "secondary", "Copy");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(token); toast("Invite token copied"); }
+    catch { input.select(); toast("Select and copy the token"); }
+  });
+  const dismiss = createNode("button", "secondary", "Dismiss");
+  dismiss.type = "button";
+  dismiss.addEventListener("click", () => {
+    delete state.inviteTokens[state.workspaceId];
+    renderInviteToken();
+  });
+  row.append(input, copy, dismiss);
+  box.append(row);
+}
+
 async function loadTeam() {
+  const workspaceId = state.workspaceId;
+  const workspaceGeneration = state.workspaceGeneration;
   const canManage = ["owner", "admin"].includes(state.workspaceRole);
   $("invite-form").classList.toggle("hidden", !canManage);
-  $("invite-result").classList.add("hidden");
+  renderInviteToken();
   $("member-list").replaceChildren();
   $("invite-list").replaceChildren();
   $("team-error").textContent = "";
@@ -415,8 +455,8 @@ async function loadTeam() {
   roleSelect.value = "member";
   try {
     const [members, invites] = await Promise.all([
-      api(`/v1/workspaces/${state.workspaceId}/members`),
-      api(`/v1/workspaces/${state.workspaceId}/invites`),
+      api(`/v1/workspaces/${workspaceId}/members`),
+      api(`/v1/workspaces/${workspaceId}/invites`),
     ]);
     if (!members.length) $("member-list").textContent = "No workspace members found.";
     members.forEach((member) => {
@@ -433,7 +473,7 @@ async function loadTeam() {
         select.setAttribute("aria-label", `Role for ${member.email}`);
         select.addEventListener("change", async () => {
           try {
-            await api(`/v1/workspaces/${state.workspaceId}/members/${member.user_id}`, {
+            await api(`/v1/workspaces/${workspaceId}/members/${member.user_id}`, {
               method: "PATCH", body: { role: select.value },
             });
             toast("Member role updated");
@@ -472,7 +512,7 @@ async function loadTeam() {
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
         try {
-          await api(`/v1/workspaces/${state.workspaceId}/invites/${invite.id}`,
+          await api(`/v1/workspaces/${workspaceId}/invites/${invite.id}`,
             { method: "DELETE" });
           await loadTeam();
           await loadAudit();
@@ -483,31 +523,14 @@ async function loadTeam() {
       $("invite-list").append(row);
     });
   } catch (error) {
+    if (state.workspaceId !== workspaceId || state.workspaceGeneration !== workspaceGeneration) return;
     $("member-list").textContent = error.status === 403
       ? "Team management is restricted to workspace owners and admins."
       : "Team information is unavailable."; 
   }
 }
 
-function showInviteToken(token) {
-  const box = $("invite-result");
-  box.replaceChildren();
-  box.classList.remove("hidden");
-  box.append(createNode("p", "", "Copy this one-time invite token and share it through your trusted channel."));
-  const row = createNode("div", "invite-token-row");
-  const input = document.createElement("input");
-  input.readOnly = true;
-  input.value = token;
-  input.setAttribute("aria-label", "Invite token");
-  const copy = createNode("button", "secondary", "Copy");
-  copy.type = "button";
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(token); toast("Invite token copied"); }
-    catch { input.select(); toast("Select and copy the token"); }
-  });
-  row.append(input, copy);
-  box.append(row);
-}
+
 
 async function refreshAll() {
   if (!state.workspaceId) return;
@@ -651,14 +674,19 @@ $("save-actual").addEventListener("click", async () => {
 $("invite-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const invite = await api(`/v1/workspaces/${state.workspaceId}/invites`, {
+    const workspaceId = state.workspaceId;
+    const invite = await api(`/v1/workspaces/${workspaceId}/invites`, {
       method: "POST", body: { email: $("invite-email").value.trim(), role: $("invite-role").value },
     });
     $("invite-email").value = "";
-    await loadTeam();
-    showInviteToken(invite.token);
-    await loadAudit();
-    toast("Invite created");
+    state.inviteTokens[workspaceId] = invite.token;
+    if (state.workspaceId === workspaceId) {
+      renderInviteToken();
+      await loadTeam();
+      renderInviteToken();
+      await loadAudit();
+      toast("Invite created");
+    }
   } catch (error) { setError("team-error", error.message); }
 });
 $("accept-invite-form").addEventListener("submit", async (event) => {
