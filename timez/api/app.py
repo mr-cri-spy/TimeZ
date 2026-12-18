@@ -64,7 +64,7 @@ class RegisterInput(BaseModel):
 class LoginInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=256)
-    totp_code: str | None = Field(default=None, min_length=6, max_length=20)
+    totp_code: str | None = Field(default=None, min_length=6, max_length=64)
 
 
 class WorkspaceInput(BaseModel):
@@ -173,7 +173,7 @@ class MfaEnrollInput(BaseModel):
 
 class MfaProofInput(BaseModel):
     password: str = Field(min_length=12, max_length=256)
-    code: str = Field(min_length=6, max_length=20)
+    code: str = Field(min_length=6, max_length=64)
 
 
 class MfaEnrollmentOutput(BaseModel):
@@ -584,7 +584,7 @@ def _normalize_recovery_code(code: str) -> str:
 
 def _consume_recovery_code(db: Session, user_id: str, code: str, now: datetime) -> bool:
     normalized = _normalize_recovery_code(code)
-    if len(normalized) != 12 or any(char not in "0123456789ABCDEF" for char in normalized):
+    if len(normalized) != 32 or any(char not in "0123456789ABCDEF" for char in normalized):
         return False
     code_hash = hashlib.sha256(normalized.encode("ascii")).hexdigest()
     consumed = db.execute(update(MfaRecoveryCode).where(
@@ -616,8 +616,8 @@ def _generate_recovery_codes(db: Session, user_id: str) -> list[str]:
     ).execution_options(synchronize_session=False))
     display_codes: list[str] = []
     for _ in range(10):
-        raw = secrets.token_hex(6).upper()
-        display_codes.append(f"{raw[:4]}-{raw[4:8]}-{raw[8:]}")
+        raw = secrets.token_hex(16).upper()
+        display_codes.append("-".join(raw[index:index + 4] for index in range(0, 32, 4)))
         db.add(MfaRecoveryCode(
             id=str(uuid.uuid4()), user_id=user_id,
             code_hash=hashlib.sha256(raw.encode("ascii")).hexdigest(),
