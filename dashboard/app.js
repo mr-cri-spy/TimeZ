@@ -629,7 +629,7 @@ function renderDraftTasks() {
     list.append(row);
   });
   $("task-total").textContent = `${state.draftTasks.length} task(s)`;
-  $("save-forecast").disabled = !state.draftTasks.length || !state.projectId;
+  $("save-forecast").disabled = !["owner", "admin"].includes(state.workspaceRole) || !state.draftTasks.length || !state.projectId;
 }
 $("save-forecast").addEventListener("click", async () => {
   setError("forecast-error");
