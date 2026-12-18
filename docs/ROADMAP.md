@@ -12,7 +12,7 @@
 - [x] v0.10 — operational readiness: database readiness checks, structured request observability, deploy/backup runbooks, one-off migration deployment, and operational regression tests.
 - [x] v0.11 — account security center: session inventory/revocation, sign-out-all, privacy-preserving security events, 180-day retention, and migration tests.
 - [x] v0.12 — verified email, SMTP delivery, one-time password recovery, and session revocation on credential reset.
-- [ ] v0.13 — MFA (TOTP + recovery codes), hardened browser session cookies/CSRF, and user security controls.
+- [ ] v0.13 — HttpOnly browser access/refresh cookies, same-origin enforcement, double-submit CSRF protection, and dashboard migration off JavaScript-readable bearer tokens.
 - [ ] v1.0 — independently security-reviewed, documented, observable production release.
 
-Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: MFA, hardened HttpOnly-cookie sessions, invite delivery, broader policy-based RBAC, comprehensive authentication/security audit coverage, external backup/restore verification, and independent penetration testing remain required before public production. Token revocation, login throttling, and owner/admin/member workspace permissions are implemented in v0.9.
+Calibration outputs remain descriptive. Local task leases coordinate processes sharing one SQLite database; they are not distributed locks for multi-host deployments. The hosted API remains a preview: MFA, invite delivery, broader policy-based RBAC, comprehensive authentication/security audit coverage, external backup/restore verification, and independent penetration testing remain required before public production. Token revocation, login throttling, and owner/admin/member workspace permissions are implemented in v0.9.

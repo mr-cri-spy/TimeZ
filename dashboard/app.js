@@ -19,6 +19,28 @@ const state = {
   resetToken: null,
 };
 
+function readCookie(name) {
+  const prefix = `${name}=`;
+  const item = document.cookie.split("; ").find((value) => value.startsWith(prefix));
+  return item ? decodeURIComponent(item.slice(prefix.length)) : "";
+}
+
+function csrfHeaders(headers = {}) {
+  const token = readCookie("timez_csrf");
+  return token ? { ...headers, "X-TimeZ-CSRF": token } : headers;
+}
+
+async function refreshBrowserSession() {
+  const refresh = async () => fetch("/v1/auth/cookie/refresh", {
+    method: "POST", headers: csrfHeaders({ Accept: "application/json" }),
+    credentials: "same-origin",
+  });
+  if (navigator.locks?.request) {
+    return navigator.locks.request("timez-browser-session-refresh", refresh);
+  }
+  return refresh();
+}
+
 function toast(message) {
   const el = $("toast");
   el.textContent = message;
@@ -34,38 +56,58 @@ function setError(id, message = "") {
 async function api(path, options = {}, allowRefresh = true) {
   const authGeneration = state.authGeneration;
   const requestToken = state.token;
-  const headers = { Accept: "application/json", ...(options.headers || {}) };
+  const headers = csrfHeaders({ Accept: "application/json", ...(options.headers || {}) });
   if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   if (options.body) {
     headers["Content-Type"] = "application/json";
     if (typeof options.body !== "string") options.body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, { ...options, headers });
+  const response = await fetch(path, {
+    ...options, headers, credentials: "same-origin",
+  });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
   if (response.status === 401 && authGeneration !== state.authGeneration) {
     const stale = new Error("Authentication changed; retry this action.");
     stale.status = 401;
     throw stale;
   }
-  if (response.status === 401 && allowRefresh && state.refreshToken &&
-      path !== "/v1/auth/token" && path !== "/v1/auth/refresh") {
+  const legacyRefresh = Boolean(state.refreshToken);
+  const cookieRefresh = !legacyRefresh && Boolean(readCookie("timez_csrf"));
+  const skipRefresh = new Set([
+    "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/cookie/login",
+    "/v1/auth/cookie/refresh", "/v1/auth/cookie/logout",
+    "/v1/auth/verify-email", "/v1/auth/resend-verification",
+    "/v1/auth/forgot-password", "/v1/auth/reset-password",
+  ]);
+  if (response.status === 401 && allowRefresh && (legacyRefresh || cookieRefresh) &&
+      !skipRefresh.has(path)) {
     const refreshToken = state.refreshToken;
     try {
       if (!state.refreshPromise || state.refreshPromise.generation !== authGeneration) {
         const promise = (async () => {
-          const refreshed = await fetch("/v1/auth/refresh", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: refreshToken }),
-          });
-          if (!refreshed.ok) throw new Error("Refresh rejected");
-          const pair = await refreshed.json();
-          if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
-            throw new Error("Authentication changed during refresh");
+          if (legacyRefresh) {
+            const refreshed = await fetch("/v1/auth/refresh", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refresh_token: refreshToken }),
+              credentials: "same-origin",
+            });
+            if (!refreshed.ok) throw new Error("Refresh rejected");
+            const pair = await refreshed.json();
+            if (state.authGeneration !== authGeneration || state.refreshToken !== refreshToken) {
+              throw new Error("Authentication changed during refresh");
+            }
+            state.token = pair.access_token;
+            state.refreshToken = pair.refresh_token;
+            sessionStorage.setItem("timez_token", state.token);
+            sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+          } else {
+            const refreshed = await refreshBrowserSession();
+            if (!refreshed.ok) throw new Error("Browser refresh rejected");
+            if (state.authGeneration !== authGeneration) {
+              throw new Error("Authentication changed during refresh");
+            }
           }
-          state.token = pair.access_token;
-          state.refreshToken = pair.refresh_token;
-          sessionStorage.setItem("timez_token", state.token);
-          sessionStorage.setItem("timez_refresh_token", state.refreshToken);
         })();
         state.refreshPromise = { generation: authGeneration, promise };
       }
@@ -74,14 +116,16 @@ async function api(path, options = {}, allowRefresh = true) {
       if (state.authGeneration !== authGeneration) throw new Error("Authentication changed");
       return api(path, options, false);
     } catch {
-      if (state.authGeneration === authGeneration) signOut(false, false);
+      if (state.authGeneration === authGeneration) await signOut(false, false);
       throw new Error("Your session expired or changed. Please sign in again.");
     } finally {
       if (state.refreshPromise?.generation === authGeneration) state.refreshPromise = null;
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && state.token && state.authGeneration === authGeneration) signOut(false, false);
+    if (response.status === 401 && state.token && state.authGeneration === authGeneration) {
+      await signOut(false, false);
+    }
     const detail = payload?.detail;
     const error = new Error(
       typeof detail === "string" ? detail : `Request failed (${response.status})`,
@@ -105,41 +149,51 @@ function showAuth() {
 async function signOut(showMessage = true, revoke = true) {
   const accessToken = state.token;
   const refreshToken = state.refreshToken;
+  const cookieMode = Boolean(readCookie("timez_csrf"));
   state.authGeneration += 1;
   const generation = state.authGeneration;
   state.refreshPromise = null;
-  let revoked = !revoke || !accessToken;
-  if (revoke && accessToken) {
+  let revoked = !revoke;
+  if (cookieMode) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-      let response = await fetch("/v1/auth/logout", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
-        signal: controller.signal,
+      const response = await fetch("/v1/auth/cookie/logout", {
+        method: "POST", headers: csrfHeaders(),
+        credentials: "same-origin", signal: controller.signal,
       });
-      if (response.status === 401 && refreshToken) {
-        const refreshed = await fetch("/v1/auth/refresh", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refresh_token: refreshToken }),
-          signal: controller.signal,
-        });
-        if (refreshed.ok) {
-          const pair = await refreshed.json();
-          response = await fetch("/v1/auth/logout", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${pair.access_token}` },
-            signal: controller.signal,
-          });
-        }
-      }
       revoked = response.status === 204;
     } catch {
       revoked = false;
     } finally {
       window.clearTimeout(timeout);
     }
+  } else if (revoke && (accessToken || refreshToken)) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      let token = accessToken;
+      if (!token && refreshToken) {
+        const refreshed = await fetch("/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+          credentials: "same-origin", signal: controller.signal,
+        });
+        if (refreshed.ok) token = (await refreshed.json()).access_token;
+      }
+      const response = token ? await fetch("/v1/auth/logout", {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+        credentials: "same-origin", signal: controller.signal,
+      }) : null;
+      revoked = response?.status === 204;
+    } catch {
+      revoked = false;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  } else {
+    revoked = true;
   }
   if (state.authGeneration !== generation) return false;
   if (!revoked) {
@@ -157,10 +211,8 @@ async function signOut(showMessage = true, revoke = true) {
   sessionStorage.removeItem("timez_token");
   sessionStorage.removeItem("timez_refresh_token");
   showAuth();
-  if (showMessage) {
-    toast("Signed out; server session revoked.");
-  }
-  return revoked;
+  if (showMessage) toast("Signed out; server session revoked.");
+  return true;
 }
 
 function setAuthMode(register) {
@@ -671,13 +723,15 @@ $("auth-form").addEventListener("submit", async (event) => {
         return;
       }
     }
-    const result = await api("/v1/auth/token", { method: "POST", body: { email, password } });
+    await api("/v1/auth/cookie/login", {
+      method: "POST", body: { email, password },
+    });
     state.authGeneration += 1;
     state.refreshPromise = null;
-    state.token = result.access_token;
-    state.refreshToken = result.refresh_token;
-    sessionStorage.setItem("timez_token", state.token);
-    sessionStorage.setItem("timez_refresh_token", state.refreshToken);
+    state.token = null;
+    state.refreshToken = null;
+    sessionStorage.removeItem("timez_token");
+    sessionStorage.removeItem("timez_refresh_token");
     await boot();
   } catch (error) {
     setError("auth-error", error.message);
@@ -969,5 +1023,5 @@ const initialAuthParams = new URLSearchParams(window.location.hash.replace(/^#/,
 const hasAuthLink = initialAuthParams.has("verify_email") || initialAuthParams.has("reset_password");
 handleAuthLink();
 renderDraftTasks();
-if (state.token && !hasAuthLink) boot();
+if ((state.token || readCookie("timez_csrf")) && !hasAuthLink) boot();
 else showAuth();

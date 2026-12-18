@@ -34,8 +34,11 @@ Install with pip install -e '.[api,dev]', set TIMEZ_JWT_SECRET to a random value
 - POST /v1/auth/resend-verification
 - POST /v1/auth/forgot-password
 - POST /v1/auth/reset-password
-- POST /v1/auth/token
-- POST /v1/auth/refresh
+- POST /v1/auth/token (bearer-token clients)
+- POST /v1/auth/refresh (bearer-token clients)
+- POST /v1/auth/cookie/login
+- POST /v1/auth/cookie/refresh
+- POST /v1/auth/cookie/logout
 - POST /v1/auth/logout
 - POST /v1/auth/logout-all
 - GET /v1/me/sessions
@@ -64,6 +67,6 @@ See [OPERATIONS.md](OPERATIONS.md) for deployment checks, SMTP setup, backup/res
 
 ## Important limits before public production
 
-The dashboard is served from the same origin as the API and keeps its access and refresh tokens in sessionStorage. It rotates refresh tokens automatically and revokes the session on logout. This is still a preview browser-session design; a hardened HttpOnly-cookie flow and independent browser security review remain future work.
+The dashboard uses same-origin HttpOnly access and refresh cookies with SameSite=Strict; production cookies are Secure. Mutating cookie-authenticated requests require a matching double-submit CSRF cookie/header and a same-origin Origin header. Refresh cookies are scoped to /v1/auth/cookie and rotate through the cookie refresh endpoint; dashboard refreshes are coordinated across tabs with the Web Locks API where supported. Bearer-token endpoints remain available for MCP and external API clients. This reduces JavaScript token exposure but is not a substitute for independent browser security review.
 
 This is a foundation, not a production certification. It currently has no MFA, invitation email delivery, usage quotas, distributed agent coordination, comprehensive authentication/security event auditing beyond the user-visible event subset, or independent penetration test. Production email verification and password recovery are available only after the deployer configures a valid HTTPS public origin and SMTP delivery over TLS. Workspace audit coverage currently records workspace, project, forecast, actual, invite, and membership changes. Role permissions are limited to owner/admin/member and are not a full policy engine. Configure HTTPS, managed PostgreSQL backups, secret rotation, monitoring, trusted proxy handling, request limits at the reverse proxy (the application limit checks Content-Length), and a WAF/API gateway before exposing it publicly. The Docker image runs as a non-root user and includes a health check. The existing local MCP store remains single-user and is not tenant-isolated.

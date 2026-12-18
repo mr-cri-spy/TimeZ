@@ -288,18 +288,93 @@ def _revoke_session(db: Session, session: AuthSession, now: datetime) -> None:
     )
 
 
+def _require_same_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if not origin:
+        raise HTTPException(status_code=403, detail="Same-origin request required")
+    try:
+        supplied = urlsplit(origin)
+        expected = urlsplit(str(request.base_url))
+        supplied_port = supplied.port or (443 if supplied.scheme == "https" else 80)
+        expected_port = expected.port or (443 if expected.scheme == "https" else 80)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Cross-origin request rejected") from None
+    if (
+        supplied.scheme != expected.scheme
+        or supplied.hostname != expected.hostname
+        or supplied_port != expected_port
+        or supplied.path not in {"", "/"}
+        or supplied.query or supplied.fragment
+        or supplied.username is not None
+        or supplied.password is not None
+    ):
+        raise HTTPException(status_code=403, detail="Cross-origin request rejected")
+
+
+def _require_cookie_csrf(request: Request) -> None:
+    _require_same_origin(request)
+    cookie_token = request.cookies.get("timez_csrf", "")
+    header_token = request.headers.get("x-timez-csrf", "")
+    if (
+        not cookie_token or not header_token
+        or not secrets.compare_digest(cookie_token, header_token)
+    ):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+
+
+def _set_browser_session_cookies(response: Response, pair: TokenOutput) -> None:
+    production = os.getenv("TIMEZ_ENV") == "production"
+    common = {"secure": production, "samesite": "strict"}
+    response.set_cookie(
+        "timez_access", pair.access_token, max_age=pair.expires_in,
+        httponly=True, path="/", **common,
+    )
+    response.set_cookie(
+        "timez_refresh", pair.refresh_token, max_age=pair.refresh_expires_in,
+        httponly=True, path="/v1/auth/cookie", **common,
+    )
+    response.set_cookie(
+        "timez_csrf", secrets.token_urlsafe(32), max_age=pair.refresh_expires_in,
+        httponly=False, path="/", **common,
+    )
+
+
+def _clear_browser_session_cookies(response: Response) -> None:
+    production = os.getenv("TIMEZ_ENV") == "production"
+    response.delete_cookie(
+        "timez_access", path="/", secure=production, httponly=True, samesite="strict",
+    )
+    response.delete_cookie(
+        "timez_refresh", path="/v1/auth/cookie", secure=production,
+        httponly=True, samesite="strict",
+    )
+    response.delete_cookie(
+        "timez_csrf", path="/", secure=production, httponly=False, samesite="strict",
+    )
+
+
 def _current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     db: Annotated[Session, Depends(_session)],
 ) -> User:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer token required"
-        )
+    cookie_auth = credentials is None
+    if credentials is not None:
+        if credentials.scheme.lower() != "bearer":
+            raise HTTPException(status_code=401, detail="Bearer token required")
+        access_token = credentials.credentials
+    else:
+        access_token = request.cookies.get("timez_access", "")
+        if not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Bearer token or browser session required",
+            )
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            _require_cookie_csrf(request)
     try:
         payload = jwt.decode(
-            credentials.credentials, _secret(request), algorithms=["HS256"],
+            access_token, _secret(request), algorithms=["HS256"],
             issuer="timez-api", options={"require": ["exp", "iat", "sub", "sid", "iss"]},
         )
         user_id = payload.get("sub")
@@ -319,6 +394,7 @@ def _current_user(
     if user is None:
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
     request.state.session_id = session_id
+    request.state.cookie_auth = cookie_auth
     return user
 
 def _send_email(recipient: str, subject: str, body: str) -> None:
@@ -798,6 +874,16 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         db.commit()
         return token_pair
 
+    @app.post("/v1/auth/cookie/login")
+    def browser_login(
+        data: LoginInput, request: Request, response: Response,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        _require_same_origin(request)
+        pair = login(data, request, db)
+        _set_browser_session_cookies(response, pair)
+        return {"status": "authenticated"}
+
     @app.post("/v1/auth/verify-email")
     def verify_email(data: EmailTokenInput, db: Annotated[Session, Depends(_session)]):
         record = db.scalar(select(EmailActionToken).where(
@@ -813,7 +899,13 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         user = db.get(User, record.user_id)
         if user is None:
             raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
-        record.used_at = now
+        consumed = db.execute(update(EmailActionToken).where(
+            EmailActionToken.id == record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(used_at=now).execution_options(synchronize_session=False))
+        if consumed.rowcount != 1:
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired")
         if user.email_verified_at is None:
             user.email_verified_at = now
         db.execute(update(EmailActionToken).where(
@@ -952,7 +1044,15 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         user = db.get(User, record.user_id)
         if user is None:
             raise HTTPException(status_code=400, detail="Password reset link is invalid or expired")
-        record.used_at = now
+        consumed = db.execute(update(EmailActionToken).where(
+            EmailActionToken.id == record.id,
+            EmailActionToken.used_at.is_(None),
+            EmailActionToken.revoked_at.is_(None),
+        ).values(used_at=now).execution_options(synchronize_session=False))
+        if consumed.rowcount != 1:
+            raise HTTPException(
+                status_code=400, detail="Password reset link is invalid or expired"
+            )
         user.password_hash = password_hasher.hash(data.password)
         if user.email_verified_at is None:
             user.email_verified_at = now
@@ -1048,6 +1148,54 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
             )
             db.commit()
         return Response(status_code=204)
+
+    @app.post("/v1/auth/cookie/refresh")
+    def browser_refresh(
+        request: Request, response: Response,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        _require_cookie_csrf(request)
+        raw_token = request.cookies.get("timez_refresh", "")
+        if not raw_token:
+            raise HTTPException(status_code=401, detail="Browser refresh session required")
+        pair = refresh(RefreshInput(refresh_token=raw_token), request, db)
+        _set_browser_session_cookies(response, pair)
+        return {"status": "refreshed"}
+
+    @app.post("/v1/auth/cookie/logout", status_code=204)
+    def browser_logout(
+        request: Request,
+        db: Annotated[Session, Depends(_session)],
+    ):
+        _require_cookie_csrf(request)
+        raw_refresh = request.cookies.get("timez_refresh", "")
+        record = db.scalar(select(RefreshToken).where(
+            RefreshToken.token_hash == _hash_token(raw_refresh)
+        )) if raw_refresh else None
+        session = db.get(AuthSession, record.session_id) if record else None
+        if session is None:
+            raw_access = request.cookies.get("timez_access", "")
+            if raw_access:
+                try:
+                    payload = jwt.decode(
+                        raw_access, _secret(request), algorithms=["HS256"],
+                        issuer="timez-api", options={"verify_exp": False},
+                    )
+                    session_id = payload.get("sid")
+                    if isinstance(session_id, str):
+                        session = db.get(AuthSession, session_id)
+                except jwt.InvalidTokenError:
+                    session = None
+        if session is not None and session.revoked_at is None:
+            _revoke_session(db, session, datetime.now(timezone.utc))
+            _record_security_event(
+                db, "session.revoked", user_id=session.user_id, session_id=session.id,
+                details={"reason": "browser_logout"},
+            )
+        db.commit()
+        response = Response(status_code=204)
+        _clear_browser_session_cookies(response)
+        return response
 
     @app.get("/v1/me", response_model=UserOutput)
     def me(user: Annotated[User, Depends(_current_user)]):

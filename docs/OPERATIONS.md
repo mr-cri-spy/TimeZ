@@ -93,4 +93,4 @@ This invalidates access-token checks backed by the session table and all refresh
 
 ## Known operational gaps
 
-MFA, invite email delivery, HttpOnly-cookie browser sessions, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.
+MFA, invite email delivery, broader policy-based RBAC, comprehensive security-event auditing, automated backup scheduling, verified restore automation, and independent penetration testing remain outstanding before public production.

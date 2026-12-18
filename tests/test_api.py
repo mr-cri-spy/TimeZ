@@ -849,3 +849,126 @@ def test_registration_email_delivery_is_rate_limited(tmp_path):
         limited = client.post("/v1/auth/register", json=payload)
         assert limited.status_code == 429
         assert limited.headers["retry-after"] == "3600"
+
+
+def test_browser_session_uses_httponly_cookies_and_csrf(tmp_path):
+    with _client(tmp_path) as client:
+        registered = client.post(
+            "/v1/auth/register",
+            json={"email": "browser@example.com", "password": "a-very-long-test-password"},
+        )
+        assert registered.status_code == 201
+        login = client.post(
+            "/v1/auth/cookie/login",
+            json={"email": "browser@example.com", "password": "a-very-long-test-password"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert login.status_code == 200
+        assert login.json() == {"status": "authenticated"}
+        cookie_headers = login.headers.get_list("set-cookie")
+        access_cookie = next(item for item in cookie_headers if item.startswith("timez_access="))
+        refresh_cookie = next(item for item in cookie_headers if item.startswith("timez_refresh="))
+        csrf_cookie = next(item for item in cookie_headers if item.startswith("timez_csrf="))
+        assert "httponly" in access_cookie.lower()
+        assert "httponly" in refresh_cookie.lower()
+        assert "samesite=strict" in access_cookie.lower()
+        assert "httponly" not in csrf_cookie.lower()
+        assert client.get("/v1/me").status_code == 200
+
+        denied = client.post(
+            "/v1/workspaces", json={"name": "CSRF denied"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert denied.status_code == 403
+        csrf = client.cookies.get("timez_csrf")
+        headers = {"Origin": "http://testserver", "X-TimeZ-CSRF": csrf}
+        workspace = client.post(
+            "/v1/workspaces", json={"name": "Browser workspace"}, headers=headers
+        )
+        assert workspace.status_code == 201
+
+        old_refresh = client.cookies.get("timez_refresh")
+        refreshed = client.post("/v1/auth/cookie/refresh", headers=headers)
+        assert refreshed.status_code == 200
+        assert client.cookies.get("timez_refresh") != old_refresh
+        assert client.get("/v1/me").status_code == 200
+        stale_csrf = client.post("/v1/auth/cookie/logout", headers=headers)
+        assert stale_csrf.status_code == 403
+        headers["X-TimeZ-CSRF"] = client.cookies.get("timez_csrf")
+
+        logout = client.post("/v1/auth/cookie/logout", headers=headers)
+        assert logout.status_code == 204
+        assert client.get("/v1/me").status_code == 401
+        assert client.cookies.get("timez_access") is None
+        assert client.cookies.get("timez_refresh") is None
+        assert client.cookies.get("timez_csrf") is None
+
+
+def test_browser_login_rejects_cross_origin_requests(tmp_path):
+    with _client(tmp_path) as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "origin@example.com", "password": "a-very-long-test-password"},
+        )
+        response = client.post(
+            "/v1/auth/cookie/login",
+            json={"email": "origin@example.com", "password": "a-very-long-test-password"},
+            headers={"Origin": "https://attacker.example"},
+        )
+        assert response.status_code == 403
+        malformed = client.post(
+            "/v1/auth/cookie/login",
+            json={"email": "origin@example.com", "password": "a-very-long-test-password"},
+            headers={"Origin": "http://testserver:invalid"},
+        )
+        assert malformed.status_code == 403
+        assert client.cookies.get("timez_access") is None
+
+
+def test_browser_session_rejects_cross_site_mutations(tmp_path):
+    with _client(tmp_path) as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "csrf@example.com", "password": "a-very-long-test-password"},
+        )
+        login = client.post(
+            "/v1/auth/cookie/login",
+            json={"email": "csrf@example.com", "password": "a-very-long-test-password"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert login.status_code == 200
+        csrf = client.cookies.get("timez_csrf")
+        denied = client.post(
+            "/v1/auth/logout-all",
+            headers={"Origin": "https://attacker.example", "X-TimeZ-CSRF": csrf},
+        )
+        assert denied.status_code == 403
+        missing_header = client.post(
+            "/v1/auth/logout-all", headers={"Origin": "http://testserver"}
+        )
+        assert missing_header.status_code == 403
+        assert client.get("/v1/me").status_code == 200
+
+
+def test_browser_session_cookies_are_secure_in_production(tmp_path, monkeypatch):
+    app = create_app(f"sqlite:///{tmp_path / 'secure-cookies.db'}", jwt_secret=SECRET)
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post(
+            "/v1/auth/register",
+            json={"email": "secure-browser@example.com", "password": "a-very-long-test-password"},
+        )
+        monkeypatch.setenv("TIMEZ_ENV", "production")
+        login = client.post(
+            "/v1/auth/cookie/login",
+            json={
+                "email": "secure-browser@example.com",
+                "password": "a-very-long-test-password",
+            },
+            headers={"Origin": "https://testserver"},
+        )
+        assert login.status_code == 200
+        cookies = login.headers.get_list("set-cookie")
+        assert len(cookies) == 3
+        assert all("secure" in cookie.lower() for cookie in cookies)
+        assert all("samesite=strict" in cookie.lower() for cookie in cookies)
+        assert client.get("/v1/me").status_code == 200
