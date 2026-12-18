@@ -1715,8 +1715,21 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         if workspace is None:
             raise HTTPException(status_code=404, detail="Workspace not found")
         raw_token = secrets.token_urlsafe(32)
+        next_expiry = now + timedelta(days=7)
+        rotated = db.execute(update(WorkspaceInvite).where(
+            WorkspaceInvite.id == invite.id,
+            WorkspaceInvite.token_hash == invite.token_hash,
+            WorkspaceInvite.accepted_at.is_(None),
+            WorkspaceInvite.revoked_at.is_(None),
+            WorkspaceInvite.expires_at > now,
+        ).values(
+            token_hash=_hash_token(raw_token), expires_at=next_expiry,
+            delivery_status="pending",
+        ).execution_options(synchronize_session=False))
+        if rotated.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Invite changed; reload and try again")
         invite.token_hash = _hash_token(raw_token)
-        invite.expires_at = now + timedelta(days=7)
+        invite.expires_at = next_expiry
         invite.delivery_status = "pending"
         _audit(db, workspace_id, user.id, "invite.resent", "invite", invite.id,
                {"email": invite.email})
