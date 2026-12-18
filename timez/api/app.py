@@ -842,6 +842,7 @@ def create_app(database_url: str | None = None, jwt_secret: str | None = None,
         return response
     app.state.session_factory = factory
     app.state.jwt_secret = secret
+    app.state.mfa_cipher = mfa_cipher
     app.state.engine = engine
 
     @app.get("/health")
