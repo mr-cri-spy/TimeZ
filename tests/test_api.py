@@ -1004,6 +1004,7 @@ def test_totp_mfa_enrollment_login_and_one_time_recovery_codes(tmp_path):
         assert enabled.status_code == 200
         recovery_codes = enabled.json()["recovery_codes"]
         assert len(recovery_codes) == 10
+        assert all(len(code.replace("-", "")) == 32 for code in recovery_codes)
         assert client.get("/v1/me", headers=headers).json()["mfa_enabled"] is True
         with client.app.state.session_factory() as db:
             assert db.scalar(
