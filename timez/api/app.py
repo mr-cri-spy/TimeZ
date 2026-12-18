@@ -355,6 +355,9 @@ def _issue_email_action_token(
     db: Session, user_id: str, purpose: str, lifetime: timedelta,
 ) -> str:
     now = datetime.now(timezone.utc)
+    db.execute(delete(EmailActionToken).where(
+        EmailActionToken.expires_at < now - timedelta(days=7)
+    ).execution_options(synchronize_session=False))
     db.execute(update(EmailActionToken).where(
         EmailActionToken.user_id == user_id,
         EmailActionToken.purpose == purpose,
