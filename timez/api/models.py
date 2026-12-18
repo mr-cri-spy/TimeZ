@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, JSON, String,
+    CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, JSON, String, and_,
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -165,6 +165,13 @@ class LoginAttempt(Base):
 
 class WorkspaceInvite(Base):
     __tablename__ = "workspace_invites"
+    __table_args__ = (
+        Index(
+            "uq_workspace_invites_active_email", "workspace_id", "email", unique=True,
+            sqlite_where=and_(accepted_at.is_(None), revoked_at.is_(None)),
+            postgresql_where=and_(accepted_at.is_(None), revoked_at.is_(None)),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(
