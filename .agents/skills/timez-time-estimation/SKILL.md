@@ -26,3 +26,10 @@ Record paired wait_started/wait_ended or approval_requested/approval_resolved
 events and renew leases before expiry. Before repeating comparable work,
 call suggest_task_duration with the original PERT hours, project, task and
 agent. Report any suggestion separately and preserve the original baseline.
+
+## Live estimates
+When TIMEZ_REPO_ROOT is configured, call analyze_repository with the planned
+existing file paths. Treat complexity signals as assumptions to investigate.
+Record measured milestone progress as a numeric percent in a progress event.
+Call estimate_remaining_time on the run and distinguish active time from waits.
+Do not guess progress or treat an exhausted estimate as completion.

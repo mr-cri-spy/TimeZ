@@ -1068,3 +1068,61 @@ def suggest_duration(project_id: str, task_name: str, agent_name: str,
         if 0 < pert <= 1_000_000:
             samples.append((finished, pert, timing["active_seconds"] / 3600))
     return recommend(samples, pert_hours)
+
+
+def remaining_time(run_id: str) -> dict[str, Any]:
+    """Read one consistent snapshot of a local run and its original PERT task."""
+    initialize()
+    with _connect() as con:
+        con.execute("BEGIN")
+        run = con.execute(
+            """SELECT r.*, f.tasks_json, c.lease_until FROM agent_runs r
+               JOIN forecasts f ON f.id=r.forecast_id AND f.project_id=r.project_id
+               LEFT JOIN task_claims c ON c.run_id=r.run_id WHERE r.run_id=?""", (run_id,)
+        ).fetchone()
+        if not run:
+            raise ValueError("Unknown run or missing forecast")
+        now = _now()
+        if run["status"] != "running":
+            return dict(status=run["status"],
+                        remaining_seconds=0 if run["status"] == "completed" else None)
+        if not run["lease_until"] or datetime.fromisoformat(run["lease_until"]) <= (
+            datetime.fromisoformat(now)
+        ):
+            return dict(status="expired", remaining_seconds=None)
+        events = con.execute(
+            """SELECT event_type, occurred_at, payload_json FROM agent_events
+               WHERE run_id=? AND event_type IN ('progress','wait_started','wait_ended',
+               'approval_requested','approval_resolved') ORDER BY event_id""", (run_id,)
+        ).fetchall()
+    task = next(t for t in json.loads(run["tasks_json"]) if t["name"] == run["task_name"])
+    baseline = 600 * (task["optimistic_hours"] + 4 * task["likely_hours"]
+                      + task["pessimistic_hours"])
+    stamps = [(kind, stamp) for kind, stamp, _ in events]
+    timing = measure(run["started_at"], now, stamps, live=True)
+    if not timing["valid"] or not math.isfinite(baseline):
+        return dict(status="invalid_timing", remaining_seconds=None)
+    active = timing["active_seconds"]
+    total = baseline
+    basis = "pert"
+    percent = None
+    for i in reversed(range(len(events))):
+        if events[i][0] != "progress":
+            continue
+        value = json.loads(events[i][2]).get("percent")
+        if type(value) not in (int, float) or not 0 <= value <= 100:
+            continue
+        percent = value
+        at_report = measure(run["started_at"], events[i][1], stamps[:i], live=True)
+        if 0 < percent < 100 and at_report["active_seconds"] > 0:
+            total = at_report["active_seconds"] * 100 / percent
+            basis = "reported_pace"
+        break
+    status = "waiting" if timing["waiting"] else "running"
+    remaining = total - active
+    if percent == 100:
+        status, remaining = "awaiting_finish", None
+    elif remaining <= 0 or not math.isfinite(remaining):
+        status, remaining = "needs_progress", None
+    return dict(status=status, basis=basis, percent=percent, baseline_seconds=baseline,
+                remaining_seconds=remaining, timing=timing, as_of=now)

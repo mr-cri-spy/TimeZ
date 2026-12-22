@@ -3,7 +3,7 @@ from datetime import datetime
 from statistics import mean, median
 
 
-def measure(start, end, events):
+def measure(start, end, events, *, live=False):
     """Count the union of explicit waits, including nested approval requests."""
     previous = datetime.fromisoformat(start)
     depth = {"approval": 0, "wait": 0}
@@ -29,6 +29,10 @@ def measure(start, end, events):
                 valid = False
                 depth[key] = 0
         previous = now
+    if live:
+        return dict(active_seconds=active, wait_seconds=waiting, approval_seconds=approval,
+                    elapsed_seconds=active + waiting + approval, valid=valid,
+                    waiting=bool(any(depth.values())))
     return dict(active_seconds=active, wait_seconds=waiting, approval_seconds=approval,
                 elapsed_seconds=active + waiting + approval,
                 valid=valid and not any(depth.values()))

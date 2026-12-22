@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
-from timez import store
+from timez import repository, store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
 
@@ -309,6 +309,18 @@ def suggest_task_duration(project_id: str, task_name: str, agent_name: str,
         _identifier(project_id, "project_id"), _identifier(task_name, "task_name"),
         _identifier(agent_name, "agent_name"), pert_hours,
     )
+
+
+@mcp.tool()
+def analyze_repository(task_files: list[str] | None = None) -> dict[str, Any]:
+    """Inventory TIMEZ_REPO_ROOT. Supply relative existing task files for complexity signals."""
+    return repository.inventory(task_files)
+
+
+@mcp.tool()
+def estimate_remaining_time(run_id: str) -> dict[str, Any]:
+    """Estimate active seconds left. Report progress with a numeric percent from 0 to 100."""
+    return store.remaining_time(_identifier(run_id, "run_id"))
 
 
 if __name__ == "__main__":
