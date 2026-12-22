@@ -232,12 +232,23 @@ def save_forecast(project_id: str, tasks: list[dict[str, Any]],
 
 
 def latest_forecast(project_id: str) -> dict[str, Any] | None:
+    return get_forecast(project_id)
+
+
+def get_forecast(project_id: str, forecast_id: int | None = None) -> dict[str, Any] | None:
+    """Read one forecast in this project, defaulting to the latest revision."""
     initialize()
     with _connect() as con:
-        row = con.execute(
-            "SELECT * FROM forecasts WHERE project_id=? ORDER BY id DESC LIMIT 1",
-            (project_id,),
-        ).fetchone()
+        if forecast_id is None:
+            row = con.execute(
+                "SELECT * FROM forecasts WHERE project_id=? ORDER BY id DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+        else:
+            row = con.execute(
+                "SELECT * FROM forecasts WHERE project_id=? AND id=?",
+                (project_id, forecast_id),
+            ).fetchone()
     if row is None:
         return None
     return {"id": row["id"], "project_id": row["project_id"],

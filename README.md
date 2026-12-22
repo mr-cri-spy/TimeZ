@@ -27,7 +27,7 @@ python scripts/run_calibration_benchmark.py
 - `estimate_project` — estimate task effort and persist a forecast.
 - `schedule_project` — forecast dependency-aware task windows, slack, and a representative critical path.
 - `record_execution_actual` — record actual task effort and optional evidence, linked to the originating `forecast_id`.
-- `compare_forecast_actual` — compare actual effort with the latest forecast.
+- `compare_forecast_actual` — compare actual effort with the latest forecast or pass a specific `forecast_id`. Estimating and scheduling each save a new forecast. Pass the same ID when recording hours and comparing them, even after a restart. Hours recorded without an ID remain outside comparisons.
 - `calibration_report` — evaluate historical forecast-linked outcomes, interval coverage, evidence completeness, and exploratory calibration bins.
 - `claim_agent_task` — atomically claim a forecast task and start an agent run.
 - `renew_agent_task_claim` — renew an active task lease.

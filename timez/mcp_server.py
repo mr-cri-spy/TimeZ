@@ -74,6 +74,7 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
                             forecast_id: int | None = None) -> dict[str, Any]:
     """Record observed effort for a completed or partially completed task.
 
+    Pass the original forecast_id for comparisons. Omitted IDs remain unlinked.
     Use evidence_ref for a commit, PR, issue, time log, or other verifiable reference.
     Do not include credentials, secrets, or personal data in notes.
     """
@@ -97,11 +98,24 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
 
 
 @mcp.tool()
-def compare_forecast_actual(project_id: str) -> dict[str, Any]:
-    """Compare the latest saved forecast with accumulated actual effort by task."""
+def list_projects() -> list[dict[str, Any]]:
+    """List local project IDs, timestamps and counts without task notes."""
+    return store.list_projects()
+
+
+@mcp.tool()
+def compare_forecast_actual(
+    project_id: str, forecast_id: int | None = None,
+) -> dict[str, Any]:
+    """Compare accumulated hours against a specific forecast or the latest by default."""
     project_id = _identifier(project_id, "project_id")
-    forecast = store.latest_forecast(project_id)
+    if forecast_id is not None and not 1 <= forecast_id <= 2**63 - 1:
+        raise ValueError("forecast_id must be a positive SQLite integer")
+    forecast = store.get_forecast(project_id, forecast_id)
     if forecast is None:
+        if forecast_id is not None:
+            return {"project_id": project_id, "found": False,
+                    "message": "No matching forecast in this project."}
         return {"project_id": project_id, "found": False,
                 "message": "No forecast exists. Call estimate_project first."}
     actuals = {
@@ -191,6 +205,7 @@ def manage_project_retention(project_id: str, older_than_days: int,
 def schedule_project(project_id: str, tasks_json: str) -> dict[str, Any]:
     """Forecast dependency-aware critical path, task windows, slack, and uncertainty.
 
+    Scheduling saves a new forecast. Use its ID to track work against this schedule.
     Task O/M/P hours are effort-based duration proxies. The model assumes unlimited
     parallel capacity; it does not model staffing, work calendars, or resource leveling.
     """
