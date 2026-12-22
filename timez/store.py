@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from timez.estimator import Task, estimate
+from timez.timing import measure, recommend
 
 SCHEMA_VERSION = 4
 EXPORT_VERSION = 3
@@ -232,12 +233,23 @@ def save_forecast(project_id: str, tasks: list[dict[str, Any]],
 
 
 def latest_forecast(project_id: str) -> dict[str, Any] | None:
+    return get_forecast(project_id)
+
+
+def get_forecast(project_id: str, forecast_id: int | None = None) -> dict[str, Any] | None:
+    """Read one forecast in this project, defaulting to the latest revision."""
     initialize()
     with _connect() as con:
-        row = con.execute(
-            "SELECT * FROM forecasts WHERE project_id=? ORDER BY id DESC LIMIT 1",
-            (project_id,),
-        ).fetchone()
+        if forecast_id is None:
+            row = con.execute(
+                "SELECT * FROM forecasts WHERE project_id=? ORDER BY id DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+        else:
+            row = con.execute(
+                "SELECT * FROM forecasts WHERE project_id=? AND id=?",
+                (project_id, forecast_id),
+            ).fetchone()
     if row is None:
         return None
     return {"id": row["id"], "project_id": row["project_id"],
@@ -571,6 +583,7 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 "progress", "tool_call", "tool_result", "decision", "checkpoint",
                 "approval_requested", "approval_resolved", "error", "note",
                 "task_claimed", "lease_expired", "lease_renewed", "run_finished",
+                "wait_started", "wait_ended",
             }
             if (not isinstance(event_type, str) or event_type not in allowed_events
                     or not isinstance(event_payload, dict)):
@@ -928,8 +941,9 @@ def record_agent_event(
     encoded = json.dumps(payload, allow_nan=False)
     if len(encoded.encode("utf-8")) > 16384:
         raise ValueError("event payload exceeds 16 KB")
-    timestamp = _now()
     with _connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        timestamp = _now()
         run = con.execute(
             "SELECT status, project_id FROM agent_runs WHERE run_id=?", (run_id,)
         ).fetchone()
@@ -949,11 +963,11 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
         raise ValueError("status must be completed, failed, or cancelled")
     if len(summary) > 2000:
         raise ValueError("summary exceeds 2000 characters")
-    timestamp = _now()
     with _connect() as con:
         con.execute("BEGIN IMMEDIATE")
+        timestamp = _now()
         run = con.execute(
-            "SELECT status, task_name, project_id FROM agent_runs WHERE run_id=?", (run_id,)
+            "SELECT * FROM agent_runs WHERE run_id=?", (run_id,)
         ).fetchone()
         if run is None:
             raise ValueError("Unknown agent run")
@@ -964,6 +978,19 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
                WHERE run_id=?""",
             (status, timestamp, summary or None, run_id),
         )
+        events = con.execute(
+            """SELECT event_type, occurred_at FROM agent_events WHERE run_id=?
+               AND event_type IN ('wait_started','wait_ended','approval_requested',
+                                  'approval_resolved') ORDER BY event_id""", (run_id,)
+        )
+        timing = measure(run["started_at"], timestamp, events)
+        claim = con.execute(
+            "SELECT lease_until FROM task_claims WHERE run_id=? AND status='active'", (run_id,)
+        ).fetchone()
+        timing["eligible"] = bool(
+            status == "completed" and timing["valid"] and timing["active_seconds"] > 0
+            and claim and datetime.fromisoformat(claim[0]) > datetime.fromisoformat(timestamp)
+        )
         claim_status = "completed" if status == "completed" else "released"
         con.execute(
             "UPDATE task_claims SET status=? WHERE run_id=? AND status='active'",
@@ -971,10 +998,10 @@ def finish_agent_run(run_id: str, status: str, summary: str = "") -> dict[str, A
         )
         _append_agent_event(
             con, run_id, "run_finished",
-            {"status": status, "summary": summary}, timestamp,
+            {"status": status, "summary": summary, "timing": timing}, timestamp,
         )
         _touch_project(con, run["project_id"], timestamp)
-    return {"run_id": run_id, "status": status, "finished_at": timestamp}
+    return {"run_id": run_id, "status": status, "finished_at": timestamp, "timing": timing}
 
 
 def get_agent_run_trace(run_id: str) -> dict[str, Any] | None:
@@ -1008,3 +1035,36 @@ def list_agent_runs(project_id: str) -> list[dict[str, Any]]:
             (project_id,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def suggest_duration(project_id: str, task_name: str, agent_name: str,
+                     pert_hours: float) -> dict[str, Any]:
+    """Only local, completed single attempts with a matching claim can contribute."""
+    if not math.isfinite(pert_hours) or not 0 < pert_hours <= 1_000_000:
+        raise ValueError("pert_hours must be positive and at most 1,000,000")
+    initialize()
+    with _connect() as con:
+        rows = con.execute(
+            """SELECT r.finished_at, f.tasks_json, e.payload_json
+               FROM agent_runs r JOIN forecasts f ON f.id=r.forecast_id
+               JOIN task_claims c ON c.run_id=r.run_id
+               JOIN agent_events e ON e.run_id=r.run_id
+               WHERE r.project_id=? AND f.project_id=? AND r.task_name=? AND r.agent_name=?
+                 AND r.status='completed' AND c.status='completed' AND e.event_type='run_finished'
+                 AND NOT EXISTS (SELECT 1 FROM agent_runs other
+                                 WHERE other.forecast_id=r.forecast_id
+                                   AND other.task_name=r.task_name AND other.run_id!=r.run_id)
+               ORDER BY r.finished_at DESC, r.run_id DESC LIMIT 100""",
+            (project_id, project_id, task_name, agent_name),
+        ).fetchall()
+    samples = []
+    for finished, raw, event in rows:
+        timing = json.loads(event).get("timing", {})
+        if not timing.get("eligible"):
+            continue
+        task = next(t for t in json.loads(raw) if t["name"] == task_name)
+        pert = (task["optimistic_hours"] + 4 * task["likely_hours"]
+                + task["pessimistic_hours"]) / 6
+        if 0 < pert <= 1_000_000:
+            samples.append((finished, pert, timing["active_seconds"] / 3600))
+    return recommend(samples, pert_hours)

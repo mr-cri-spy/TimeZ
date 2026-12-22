@@ -74,6 +74,7 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
                             forecast_id: int | None = None) -> dict[str, Any]:
     """Record observed effort for a completed or partially completed task.
 
+    Pass the original forecast_id for comparisons. Omitted IDs remain unlinked.
     Use evidence_ref for a commit, PR, issue, time log, or other verifiable reference.
     Do not include credentials, secrets, or personal data in notes.
     """
@@ -97,11 +98,24 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
 
 
 @mcp.tool()
-def compare_forecast_actual(project_id: str) -> dict[str, Any]:
-    """Compare the latest saved forecast with accumulated actual effort by task."""
+def list_projects() -> list[dict[str, Any]]:
+    """List local project IDs, timestamps and counts without task notes."""
+    return store.list_projects()
+
+
+@mcp.tool()
+def compare_forecast_actual(
+    project_id: str, forecast_id: int | None = None,
+) -> dict[str, Any]:
+    """Compare accumulated hours against a specific forecast or the latest by default."""
     project_id = _identifier(project_id, "project_id")
-    forecast = store.latest_forecast(project_id)
+    if forecast_id is not None and not 1 <= forecast_id <= 2**63 - 1:
+        raise ValueError("forecast_id must be a positive SQLite integer")
+    forecast = store.get_forecast(project_id, forecast_id)
     if forecast is None:
+        if forecast_id is not None:
+            return {"project_id": project_id, "found": False,
+                    "message": "No matching forecast in this project."}
         return {"project_id": project_id, "found": False,
                 "message": "No forecast exists. Call estimate_project first."}
     actuals = {
@@ -191,6 +205,7 @@ def manage_project_retention(project_id: str, older_than_days: int,
 def schedule_project(project_id: str, tasks_json: str) -> dict[str, Any]:
     """Forecast dependency-aware critical path, task windows, slack, and uncertainty.
 
+    Scheduling saves a new forecast. Use its ID to track work against this schedule.
     Task O/M/P hours are effort-based duration proxies. The model assumes unlimited
     parallel capacity; it does not model staffing, work calendars, or resource leveling.
     """
@@ -241,13 +256,13 @@ def record_agent_event(run_id: str, event_type: str,
     """Append a small structured event to a running agent trace.
 
     Allowed event types: progress, tool_call, tool_result, decision, checkpoint,
-    approval_requested, approval_resolved, error, note.
+    approval_requested, approval_resolved, error, note, wait_started, wait_ended.
     Do not send secrets, credentials, personal data, or large raw tool outputs.
     """
     run_id = _identifier(run_id, "run_id")
     allowed = {
         "progress", "tool_call", "tool_result", "decision", "checkpoint",
-        "approval_requested", "approval_resolved", "error", "note",
+        "approval_requested", "approval_resolved", "error", "note", "wait_started", "wait_ended",
     }
     if not isinstance(event_type, str) or event_type not in allowed:
         raise ValueError("Unsupported agent event_type")
@@ -284,6 +299,16 @@ def list_agent_runs(project_id: str) -> list[dict[str, Any]]:
     """List agent run summaries for a project without returning event payloads."""
     project_id = _identifier(project_id, "project_id")
     return store.list_agent_runs(project_id)
+
+
+@mcp.tool()
+def suggest_task_duration(project_id: str, task_name: str, agent_name: str,
+                          pert_hours: float) -> dict[str, Any]:
+    """Preview a historical adjustment before work starts. Keeps the PERT baseline intact."""
+    return store.suggest_duration(
+        _identifier(project_id, "project_id"), _identifier(task_name, "task_name"),
+        _identifier(agent_name, "agent_name"), pert_hours,
+    )
 
 
 if __name__ == "__main__":
