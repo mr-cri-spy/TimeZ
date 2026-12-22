@@ -256,13 +256,13 @@ def record_agent_event(run_id: str, event_type: str,
     """Append a small structured event to a running agent trace.
 
     Allowed event types: progress, tool_call, tool_result, decision, checkpoint,
-    approval_requested, approval_resolved, error, note.
+    approval_requested, approval_resolved, error, note, wait_started, wait_ended.
     Do not send secrets, credentials, personal data, or large raw tool outputs.
     """
     run_id = _identifier(run_id, "run_id")
     allowed = {
         "progress", "tool_call", "tool_result", "decision", "checkpoint",
-        "approval_requested", "approval_resolved", "error", "note",
+        "approval_requested", "approval_resolved", "error", "note", "wait_started", "wait_ended",
     }
     if not isinstance(event_type, str) or event_type not in allowed:
         raise ValueError("Unsupported agent event_type")
@@ -299,6 +299,16 @@ def list_agent_runs(project_id: str) -> list[dict[str, Any]]:
     """List agent run summaries for a project without returning event payloads."""
     project_id = _identifier(project_id, "project_id")
     return store.list_agent_runs(project_id)
+
+
+@mcp.tool()
+def suggest_task_duration(project_id: str, task_name: str, agent_name: str,
+                          pert_hours: float) -> dict[str, Any]:
+    """Preview a historical adjustment before work starts. Keeps the PERT baseline intact."""
+    return store.suggest_duration(
+        _identifier(project_id, "project_id"), _identifier(task_name, "task_name"),
+        _identifier(agent_name, "agent_name"), pert_hours,
+    )
 
 
 if __name__ == "__main__":

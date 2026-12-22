@@ -19,3 +19,10 @@ Capture forecast and actual effort per task with task class, size, novelty, risk
 
 ## Required report
 O/M/P, PERT expected effort, contingency, range, elapsed-time assumptions, confidence label, key drivers, dependencies, estimate version/date, and unknowns.
+
+## Local MCP timing
+When tracking authorized work, use claim_agent_task and finish_agent_run.
+Record paired wait_started/wait_ended or approval_requested/approval_resolved
+events and renew leases before expiry. Before repeating comparable work,
+call suggest_task_duration with the original PERT hours, project, task and
+agent. Report any suggestion separately and preserve the original baseline.

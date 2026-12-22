@@ -53,3 +53,26 @@ TimeZ also includes an optional FastAPI service for authenticated users, workspa
 The SQLite schema is versioned and migrates forward automatically. Records are opt-in and stored in `~/.timez/timez.sqlite3` by default. This local store is single-user developer-preview storage, not a hosted multi-tenant database. Exports are portable JSON; imports are transactional and preserve run traces. Active task leases are never restored. Local claims coordinate only agents sharing the same SQLite database on one host; they are not distributed multi-host locks. The calibration report is descriptive and is not ML training. Actuals must be linked to their originating forecast version to enter calibration; legacy unlinked records are deliberately excluded. Synthetic benchmark fixtures test metric behavior, not real-world estimator accuracy. Critical-path forecasts use task effort as a duration proxy, assume unlimited parallel capacity, and do not model staffing or calendars.
 
 The hosted preview now includes verified email, password recovery, HttpOnly browser sessions with CSRF protection, encrypted TOTP MFA with one-time recovery codes, workspace roles/invitations, and security-event visibility. It remains separate from the local MCP database and is not production-certified.
+
+## Timing and duration suggestions in 0.15 (local MCP)
+
+Call `claim_agent_task` at the start of work, renew the lease as needed, then
+call `finish_agent_run`. The result and final trace event include elapsed,
+active, approval and other waiting seconds. Active time is a wall-clock proxy.
+Unreported idle time counts as active. Use `record_agent_event` with
+`wait_started` / `wait_ended` or `approval_requested` / `approval_resolved`
+and an empty JSON object for the payload. Approval takes precedence during
+overlap. Existing manual actuals and calibration reports stay separate.
+
+Before a repeated task, call `suggest_task_duration` with the project ID,
+exact task and agent names, and original PERT hours. Keep the original PERT
+inputs when saving forecasts to avoid applying a correction twice. This
+optional suggestion leaves stored estimates and schedules unchanged.
+
+TimeZ considers up to 100 recent local completed single attempts. It excludes
+expired leases, unmatched waits, imported runs and missing or zero durations.
+With at least 12 usable observations it fits the median active-to-PERT ratio
+on the earliest two thirds, bounded to 0.5–2.0. It recommends the factor only
+if mean absolute error falls by at least 10% on the remaining later runs.
+These are initial heuristics. Review whether task scope stayed comparable.
+Historical improvement does not guarantee future accuracy.
