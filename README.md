@@ -76,3 +76,26 @@ on the earliest two thirds, bounded to 0.5–2.0. It recommends the factor only
 if mean absolute error falls by at least 10% on the remaining later runs.
 These are initial heuristics. Review whether task scope stayed comparable.
 Historical improvement does not guarantee future accuracy.
+
+## Repository context and live estimates in 0.16 (local MCP)
+
+Set `TIMEZ_REPO_ROOT` in the server environment to an absolute project folder.
+Call `analyze_repository` with existing files, for example
+`{"task_files":["timez/store.py","tests/test_timing.py"]}`.
+The scan counts recognized languages, test filenames and manifests without
+opening source files. Hidden entries, symlinks and common dependency/build
+folders are skipped. The scan stops after 20,000 entries. Partial scans,
+unmatched paths and unspecified scopes produce unknown complexity.
+One signal means medium complexity and two or more mean high. Signals include
+multiple top-level areas or languages, SQL/migrations, manifest changes, eight
+or more files and absence of detectable tests. This is a scope heuristic,
+not a measure of implementation difficulty or test coverage.
+
+Call `estimate_remaining_time` with a local run ID to refresh active seconds
+remaining. Initially it subtracts active time from task PERT. Send a
+`progress` event via `record_agent_event` with payload_json `{"percent":25}`.
+TimeZ extrapolates from active time at that report, assuming constant pace.
+Only numeric percentages from 0 through 100 are used. Zero resets to PERT.
+Declared waits pause the countdown. Overruns need fresh progress. A 100%
+report awaits completion through `finish_agent_run`. Only completed runs
+return zero. No background monitoring or changes to the saved forecast occur.
