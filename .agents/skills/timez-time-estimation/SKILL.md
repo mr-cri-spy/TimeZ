@@ -33,3 +33,8 @@ existing file paths. Treat complexity signals as assumptions to investigate.
 Record measured milestone progress as a numeric percent in a progress event.
 Call estimate_remaining_time on the run and distinguish active time from waits.
 Do not guess progress or treat an exhausted estimate as completion.
+
+## Accuracy review
+Use accuracy_dashboard for monthly active-time errors. Keep GitHub workflow
+time separate. For comparable work, check estimate_similar_tasks and report
+the validation sample size and fallback reason alongside the PERT baseline.

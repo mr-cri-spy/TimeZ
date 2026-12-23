@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
-from timez import repository, store
+from timez import insights, repository, store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
 
@@ -321,6 +321,21 @@ def analyze_repository(task_files: list[str] | None = None) -> dict[str, Any]:
 def estimate_remaining_time(run_id: str) -> dict[str, Any]:
     """Estimate active seconds left. Report progress with a numeric percent from 0 to 100."""
     return store.remaining_time(_identifier(run_id, "run_id"))
+
+
+@mcp.tool()
+def accuracy_dashboard(project_id: str) -> dict[str, Any]:
+    """Report monthly active-time errors and refresh configured GitHub Actions statistics."""
+    return insights.dashboard(_identifier(project_id, "project_id"))
+
+
+@mcp.tool()
+def estimate_similar_tasks(project_id: str, task_name: str, agent_name: str,
+                           pert_hours: float) -> dict[str, Any]:
+    """Check similar completed tasks for a validated adjustment to original PERT hours."""
+    return insights.similar(_identifier(project_id, "project_id"),
+                            _identifier(task_name, "task_name"),
+                            _identifier(agent_name, "agent_name"), pert_hours)
 
 
 if __name__ == "__main__":
