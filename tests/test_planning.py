@@ -1,0 +1,87 @@
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+from timez import planning, store
+
+
+class TestPlanning(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        config = patch.dict(os.environ, TIMEZ_DATA_DIR=tmp.name)
+        config.start()
+        self.addCleanup(config.stop)
+        self.tasks = planning.decompose("Fix login", 2, 4, 6)["tasks"]
+        self.fid = store.save_forecast("p", self.tasks, {})
+
+    def plan(self, scope=None):
+        return planning.project_plan("p", self.fid, 100, "INR", scope)
+
+    def attempt(self, status, minutes):
+        name = self.tasks[0]["name"]
+        rid = store.claim_agent_task("p", self.fid, name, "dev", 120)["run_id"]
+        start = datetime.fromisoformat(store.get_agent_run_trace(rid)["started_at"])
+        with patch.object(store, "_now", return_value=(
+            start + timedelta(minutes=minutes)
+        ).isoformat()):
+            store.finish_agent_run(rid, status)
+
+    def test_phase_conservation(self):
+        for goal, kind in [("Build search", "feature"), ("Fix X", "bug"),
+                           ("Migrate data", "migration")]:
+            result = planning.decompose(goal, 2, 4, 6)
+            self.assertEqual(result["template"], kind)
+            self.assertEqual(result["expected_hours"], 4)
+            self.assertEqual(len(planning.validate(result["tasks"])), 4)
+            for key, total in zip(("optimistic_hours", "likely_hours",
+                                   "pessimistic_hours"), (2, 4, 6)):
+                self.assertAlmostEqual(sum(row[key] for row in result["tasks"]), total)
+        with self.assertRaises(ValueError):
+            planning.decompose("x", 5, 1, 3)
+
+    def test_retry_and_revision(self):
+        self.assertEqual(self.plan()["projected_cost"], "400.00")
+        self.attempt("failed", 15)
+        failed = self.plan()
+        self.assertEqual(failed["failed_hours"], 0.25)
+        self.assertEqual(failed["tasks"][0]["status"], "failed_retry")
+        self.assertEqual(failed["projected_cost"], "425.00")
+        self.attempt("completed", 30)
+        completed = self.plan()
+        self.assertAlmostEqual(completed["remaining_hours"], 3.2)
+        self.assertEqual(completed["projected_cost"], "395.00")
+        revision = self.tasks + [dict(name="extra", optimistic_hours=1, likely_hours=1,
+                                     pessimistic_hours=1)]
+        revised = self.plan(revision)
+        self.assertEqual(revised["projected_cost"], "495.00")
+        self.assertEqual(revised["critical_path_hours"], 3.2)
+        self.assertEqual(self.plan()["projected_cost"], "395.00")
+        self.assertEqual(len(store.project_history("p")["forecasts"]), 1)
+        self.assertEqual(planning.profile("p", "dev")["run_counts"], {"completed": 1, "failed": 1})
+        self.assertFalse(planning.profile("other", "dev")["run_counts"])
+        self.assertFalse(planning.profile("p", "other")["run_counts"])
+
+    def test_validation(self):
+        for key in ("other", "p"):
+            with self.assertRaises(ValueError):
+                planning.project_plan(key, self.fid, 100 if key == "other" else -1, "USD")
+        with self.assertRaises(ValueError):
+            self.plan(self.tasks[1:])
+        with self.assertRaises(ValueError):
+            self.plan([dict(self.tasks[0], likely_hours=float("nan"))])
+        with self.assertRaises(ValueError):
+            self.plan([])
+
+    def test_expired_and_changed(self):
+        rid = store.claim_agent_task("p", self.fid, self.tasks[0]["name"], "dev", 10)["run_id"]
+        start = datetime.fromisoformat(store.get_agent_run_trace(rid)["started_at"])
+        with patch.object(store, "_now", return_value=(start + timedelta(minutes=12)).isoformat()):
+            self.assertIsNone(self.plan()["projected_cost"])
+            self.assertEqual(self.plan()["unmeasured_attempts"], 1)
+        store.finish_agent_run(rid, "completed")
+        changed = [dict(self.tasks[0], likely_hours=1)] + self.tasks[1:]
+        self.assertEqual(self.plan(changed)["tasks"][0]["status"], "changed")
+        self.assertEqual(self.plan(self.tasks[:-1])["removed"], [self.tasks[-1]["name"]])

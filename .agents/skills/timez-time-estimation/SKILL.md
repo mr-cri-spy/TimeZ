@@ -38,3 +38,14 @@ Do not guess progress or treat an exhausted estimate as completion.
 Use accuracy_dashboard for monthly active-time errors. Keep GitHub workflow
 time separate. For comparable work, check estimate_similar_tasks and report
 the validation sample size and fallback reason alongside the PERT baseline.
+
+## Execution planning
+Review decompose_task phases before scheduling. Use agent_profile to check
+sample size. When rates are supplied, refresh execution_plan after failures
+or scope changes. State retry assumptions, currency and unmeasured attempts.
+
+## Capacity and usage
+Use record_token_usage only with observed counts and supplied prices.
+Use execution_dashboard to check staffing and deadline risk with an explicit
+UTC offset. Report token and labor charges separately. Do not launch agents
+based on a proposed assignment.
