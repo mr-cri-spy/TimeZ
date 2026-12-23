@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
-from timez import insights, repository, store
+from timez import insights, planning, repository, store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
 
@@ -336,6 +336,28 @@ def estimate_similar_tasks(project_id: str, task_name: str, agent_name: str,
     return insights.similar(_identifier(project_id, "project_id"),
                             _identifier(task_name, "task_name"),
                             _identifier(agent_name, "agent_name"), pert_hours)
+
+
+@mcp.tool()
+def decompose_task(goal: str, optimistic_hours: float, likely_hours: float,
+                   pessimistic_hours: float, kind: str = "auto") -> dict[str, Any]:
+    """Split effort into dependent phases for a feature, bug or migration. Review before saving."""
+    return planning.decompose(goal, optimistic_hours, likely_hours, pessimistic_hours, kind)
+
+
+@mcp.tool()
+def agent_profile(project_id: str, agent_name: str) -> dict[str, Any]:
+    """Return project-specific run counts, measured time and forecast errors for one agent."""
+    return planning.profile(_identifier(project_id, "project_id"),
+                            _identifier(agent_name, "agent_name"))
+
+
+@mcp.tool()
+def execution_plan(project_id: str, forecast_id: int, hourly_rate: float, currency: str,
+                   revised_tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Recalculate time and cost. Optional full replacement scope is a read-only preview."""
+    return planning.project_plan(_identifier(project_id, "project_id"), forecast_id,
+                                 hourly_rate, currency, revised_tasks)
 
 
 if __name__ == "__main__":
