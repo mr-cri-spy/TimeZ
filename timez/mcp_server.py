@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
-from timez import insights, planning, repository, store
+from timez import insights, operations, planning, repository, store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
 
@@ -358,6 +358,26 @@ def execution_plan(project_id: str, forecast_id: int, hourly_rate: float, curren
     """Recalculate time and cost. Optional full replacement scope is a read-only preview."""
     return planning.project_plan(_identifier(project_id, "project_id"), forecast_id,
                                  hourly_rate, currency, revised_tasks)
+
+
+@mcp.tool()
+def record_token_usage(run_id: str, request_id: str, model: str, input_tokens: int,
+                       output_tokens: int, input_per_million: float,
+                       output_per_million: float, currency: str) -> dict[str, Any]:
+    """Record a request once per running task. Supply actual token counts and unit prices."""
+    payload = dict(request_id=_identifier(request_id, "request_id"),
+                   model=_identifier(model, "model"), input_tokens=input_tokens,
+                   output_tokens=output_tokens, input_per_million=input_per_million,
+                   output_per_million=output_per_million, currency=currency)
+    return store.record_agent_event(_identifier(run_id, "run_id"), "token_usage", payload)
+
+
+@mcp.tool()
+def execution_dashboard(project_id: str, forecast_id: int, agents: list[str],
+                        hourly_rate: float, currency: str, deadline: str) -> dict[str, Any]:
+    """Suggest agent assignments and deadline risk. Use ISO 8601 with an explicit UTC offset."""
+    return operations.overview(_identifier(project_id, "project_id"), forecast_id,
+                               agents, hourly_rate, currency, deadline)
 
 
 if __name__ == "__main__":

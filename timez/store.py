@@ -571,6 +571,7 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                  task_name, agent_name, imported_status, item["started_at"],
                  finished_at, summary),
             )
+        usage_ids = set()
         for item in agent_events:
             if not isinstance(item, dict):
                 raise ValueError("Agent event entry must be an object")
@@ -583,11 +584,17 @@ def import_project_history(project_id: str, payload: dict[str, Any],
                 "progress", "tool_call", "tool_result", "decision", "checkpoint",
                 "approval_requested", "approval_resolved", "error", "note",
                 "task_claimed", "lease_expired", "lease_renewed", "run_finished",
-                "wait_started", "wait_ended",
+                "wait_started", "wait_ended", "token_usage",
             }
             if (not isinstance(event_type, str) or event_type not in allowed_events
                     or not isinstance(event_payload, dict)):
                 raise ValueError("Invalid agent event in export")
+            if event_type == "token_usage":
+                validate_usage(event_payload)
+                key = (source_run_id, event_payload["request_id"])
+                if key in usage_ids:
+                    raise ValueError("Duplicate token usage")
+                usage_ids.add(key)
             encoded = json.dumps(event_payload, allow_nan=False)
             if len(encoded.encode("utf-8")) > 16384:
                 raise ValueError("Imported agent event exceeds 16 KB")
@@ -949,6 +956,19 @@ def record_agent_event(
         ).fetchone()
         if run is None:
             raise ValueError("Unknown agent run")
+        if event_type == "token_usage":
+            validate_usage(payload)
+            prior = con.execute(
+                """SELECT event_id,payload_json,occurred_at FROM agent_events
+                   WHERE run_id=? AND event_type='token_usage'
+                   AND json_extract(payload_json,'$.request_id')=?""",
+                (run_id, payload["request_id"]),
+            ).fetchone()
+            if prior:
+                if json.loads(prior["payload_json"]) != payload:
+                    raise ValueError("Conflicting usage for this request")
+                return dict(event_id=prior["event_id"], run_id=run_id,
+                            occurred_at=prior["occurred_at"])
         if run["status"] != "running":
             raise ValueError("Events can only be appended to a running agent run")
         event_id = _append_agent_event(con, run_id, event_type, payload, timestamp)
@@ -1134,3 +1154,24 @@ def remaining_time(run_id: str) -> dict[str, Any]:
         status, remaining = "needs_progress", None
     return dict(status=status, basis=basis, percent=percent, baseline_seconds=baseline,
                 remaining_seconds=remaining, timing=timing, as_of=now)
+
+
+def validate_usage(payload):
+    if set(payload) != {"request_id", "model", "input_tokens", "output_tokens",
+                        "input_per_million", "output_per_million", "currency"}:
+        raise ValueError("Invalid token usage fields")
+    for key in ("request_id", "model", "currency"):
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip() or len(value) > 120:
+            raise ValueError("Invalid usage identifier")
+    currency = payload["currency"]
+    if not (len(currency) == 3 and currency.isascii() and currency.isalpha()
+            and currency.isupper()):
+        raise ValueError("Expected three uppercase currency letters")
+    for direction in ("input", "output"):
+        count = payload[direction + "_tokens"]
+        rate = payload[direction + "_per_million"]
+        if type(count) is not int or not 0 <= count <= 10**10:
+            raise ValueError("Invalid token count")
+        if type(rate) not in (float, int) or not 0 <= rate <= 10**8:
+            raise ValueError("Invalid rate per million")

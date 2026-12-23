@@ -155,3 +155,33 @@ Unchanged completed tasks stay complete. Removed tasks retain past effort.
 Use a new task name to reopen work whose requirements changed without an
 estimate change. Previewing never mutates a forecast, starts work or retries
 a task. Save a new forecast explicitly to execute a revised scope.
+
+## Execution dashboard in 0.19
+
+During a claimed run call `record_token_usage` once per provider request with
+run_id, request_id, model, input_tokens, output_tokens, input_per_million,
+output_per_million and currency. Use the provider's measured counts and your
+own rates. Repeating the same request ID and payload on that run is safe.
+Conflicting entries fail. Use distinct IDs for separately priced usage.
+Amounts are estimates, exclude unreported usage and remain separate by
+currency. No provider credentials or prompt contents are needed.
+
+Call `execution_dashboard` with project_id, forecast_id, agents, hourly_rate,
+currency and deadline. For an HTML snapshot of project demo and forecast 1 run
+
+```sh
+python -m timez.operations demo 1 2027-01-10T18:00:00+05:30 100 INR A B > plan.html
+```
+
+For terminal warnings omit the output redirection and add `--watch`. The
+command checks every five seconds, printing the initial status and changes
+until stopped. A negative margin is late. Less than 15% spare duration, open
+waits or uncertain live estimates trigger an at-risk warning. An empty queue
+reports no remaining effort. The tool does not send external notifications.
+
+Assignments are a heuristic. Active claims keep their agents. Ready tasks
+favor longer downstream chains. Supply every active agent. Agents are
+assumed equally fast and continuously available with one task per agent.
+This is a read-only suggestion for the saved scope. Agents are never launched.
+Project accuracy uses recent eligible runs. Workflow and token costs are
+excluded from the hourly projection. The HTML is a point-in-time snapshot.
