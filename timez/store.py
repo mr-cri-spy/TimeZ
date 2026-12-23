@@ -1042,32 +1042,40 @@ def suggest_duration(project_id: str, task_name: str, agent_name: str,
     """Only local, completed single attempts with a matching claim can contribute."""
     if not math.isfinite(pert_hours) or not 0 < pert_hours <= 1_000_000:
         raise ValueError("pert_hours must be positive and at most 1,000,000")
+    history = active_history(project_id, agent_name, task_name, limit=100)
+    return recommend([row[:3] for row in history], pert_hours)
+
+
+def active_history(project_id: str, agent_name: str | None = None,
+                   task_name: str | None = None, limit: int = 250) -> list:
+    """Recent eligible local timings with the original forecast and task label."""
     initialize()
     with _connect() as con:
         rows = con.execute(
-            """SELECT r.finished_at, f.tasks_json, e.payload_json
+            """SELECT r.finished_at, f.tasks_json, e.payload_json, r.task_name
                FROM agent_runs r JOIN forecasts f ON f.id=r.forecast_id
                JOIN task_claims c ON c.run_id=r.run_id
                JOIN agent_events e ON e.run_id=r.run_id
-               WHERE r.project_id=? AND f.project_id=? AND r.task_name=? AND r.agent_name=?
+               WHERE r.project_id=? AND f.project_id=? AND (? IS NULL OR r.task_name=?)
+                 AND (? IS NULL OR r.agent_name=?)
                  AND r.status='completed' AND c.status='completed' AND e.event_type='run_finished'
                  AND NOT EXISTS (SELECT 1 FROM agent_runs other
                                  WHERE other.forecast_id=r.forecast_id
                                    AND other.task_name=r.task_name AND other.run_id!=r.run_id)
-               ORDER BY r.finished_at DESC, r.run_id DESC LIMIT 100""",
-            (project_id, project_id, task_name, agent_name),
+               ORDER BY r.finished_at DESC, r.run_id DESC LIMIT ?""",
+            (project_id, project_id, task_name, task_name, agent_name, agent_name, limit),
         ).fetchall()
     samples = []
-    for finished, raw, event in rows:
+    for finished, raw, event, name in rows:
         timing = json.loads(event).get("timing", {})
         if not timing.get("eligible"):
             continue
-        task = next(t for t in json.loads(raw) if t["name"] == task_name)
+        task = next(t for t in json.loads(raw) if t["name"] == name)
         pert = (task["optimistic_hours"] + 4 * task["likely_hours"]
                 + task["pessimistic_hours"]) / 6
         if 0 < pert <= 1_000_000:
-            samples.append((finished, pert, timing["active_seconds"] / 3600))
-    return recommend(samples, pert_hours)
+            samples.append((finished, pert, timing["active_seconds"] / 3600, name))
+    return samples
 
 
 def remaining_time(run_id: str) -> dict[str, Any]:

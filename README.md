@@ -99,3 +99,32 @@ Only numeric percentages from 0 through 100 are used. Zero resets to PERT.
 Declared waits pause the countdown. Overruns need fresh progress. A 100%
 report awaits completion through `finish_agent_run`. Only completed runs
 return zero. No background monitoring or changes to the saved forecast occur.
+
+## Accuracy dashboard and similar tasks (0.17)
+
+Run `python -m timez.insights demo > accuracy.html` to create a local HTML
+snapshot for project `demo`. Use `python -m timez.insights demo --watch` for
+one JSON snapshot every minute until stopped. MCP clients can call
+`accuracy_dashboard` to refresh on demand. Monthly UTC groups compare original
+PERT with measured active work for eligible runs among the latest 250 local
+single-attempt completions. Positive bias means underestimation. Median
+absolute percentage error uses actual time as denominator. The dashboard
+excludes manual entries, imported traces, expired leases and unmatched waits.
+
+To automatically read GitHub Actions during refresh, set
+`TIMEZ_GITHUB_PROJECT=demo` and `TIMEZ_GITHUB_REPOSITORY=owner/repo` in the
+server or CLI environment. Private repositories can use `TIMEZ_GITHUB_TOKEN`
+with read-only Actions access. Keep tokens out of prompts and source control.
+The client requests the latest 30 completed runs from api.github.com, using
+run start to last update as an elapsed-time proxy. Reruns count once per ID.
+No workflow logs or code are downloaded. Workflow summaries are separate from
+task estimates. Network failures leave local metrics available. Watch mode
+runs only while the process is open and does not install a background service.
+
+Use `estimate_similar_tasks` with project_id, task_name, agent_name and
+pert_hours for an optional suggestion. The recent sample must share the
+project and agent, have baseline effort between half and twice the proposed
+PERT, and match the name exactly or share at least two tokens with Jaccard
+similarity of 0.6 or more. Similar wording can hide different work. Review
+scope and keep original forecasts unchanged. The 0.15 chronological validation
+rule still applies, including the 12-sample minimum and 10% error reduction.
