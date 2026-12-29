@@ -110,3 +110,46 @@ def test_agent_event_rejects_unsupported_type(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="Unsupported"):
         mcp_server.record_agent_event(run["run_id"], "shell", "{}")
+
+
+@pytest.mark.parametrize("goal", ["Add export", "Add export "])
+def test_decompose_schedule_and_read_saved_forecast(tmp_path, monkeypatch, goal):
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path))
+    tasks = mcp_server.decompose_task(goal, 1, 2, 3)["tasks"]
+    fid = mcp_server.schedule_project("demo", json.dumps(tasks))["forecast_id"]
+    expected = [item["name"] for item in tasks]
+    assert all(name.endswith("Add export") for name in expected)
+    run = mcp_server.claim_agent_task("demo", fid, expected[0], "agent")
+    assert run["claimed"]
+    mcp_server.finish_agent_run(run["run_id"], "completed")
+    plan = mcp_server.execution_plan("demo", fid, 10, "USD")
+    assert [item["task"] for item in plan["tasks"]] == expected
+    dashboard = mcp_server.execution_dashboard(
+        "demo", fid, ["agent"], 10, "USD", "2099-01-01T00:00:00+00:00"
+    )
+    assert dashboard["plan"]["tasks"] == plan["tasks"]
+
+
+@pytest.mark.parametrize("name", ["api ", "x" * 121])
+def test_legacy_task_names_are_read_without_renaming(tmp_path, monkeypatch, name):
+    from timez import store
+
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path))
+    tasks = [dict(name=name, optimistic_hours=1, likely_hours=2, pessimistic_hours=3),
+             dict(name="dependent", optimistic_hours=0, likely_hours=0,
+                  pessimistic_hours=0, dependencies=[name])]
+    with pytest.raises(ValueError, match="1-120 printable"):
+        mcp_server.schedule_project("demo", json.dumps(tasks))
+    tasks[0]["name"] = "x" * 120
+    mcp_server.schedule_project("boundary", json.dumps([tasks[0]]))
+    tasks[0]["name"] = name
+    fid = store.save_forecast("legacy", tasks, {})
+    run = store.claim_agent_task("legacy", fid, name, "agent", 30)["run_id"]
+    store.finish_agent_run(run, "completed")
+    result = mcp_server.execution_dashboard(
+        "legacy", fid, ["agent"], 10, "USD", "2099-01-01T00:00:00+00:00"
+    )
+    assert result["plan"]["tasks"][0] == {
+        "task": name, "status": "completed", "remaining_hours": 0
+    }
+    assert store.get_forecast("legacy", fid)["tasks"] == tasks

@@ -80,7 +80,7 @@ def overview(project, fid, agents, hourly_rate, currency, deadline):
     if due.tzinfo is None:
         raise ValueError("Include an explicit UTC offset in the deadline")
     plan = planning.project_plan(project, fid, hourly_rate, currency)
-    tasks = planning.validate(store.get_forecast(project, fid)["tasks"])
+    tasks = planning.validate(store.get_forecast(project, fid)["tasks"], saved=True)
     hours = {r["task"]: r["remaining_hours"] for r in plan["tasks"]}
     now = datetime.now(timezone.utc)
     with store._connect() as con:
