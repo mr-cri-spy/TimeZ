@@ -31,8 +31,11 @@ def _tasks_from_json(tasks_json: str) -> tuple[list[dict[str, Any]], list[Task]]
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("Each task must be a JSON object")
+        name = item.get("name")
+        if not planning.valid_new_task_name(name):
+            raise ValueError("Task name must be 1-120 printable characters without edge spaces")
         task = Task(
-            name=str(item.get("name", "")),
+            name=name,
             optimistic_hours=float(item["optimistic_hours"]),
             likely_hours=float(item["likely_hours"]),
             pessimistic_hours=float(item["pessimistic_hours"]),

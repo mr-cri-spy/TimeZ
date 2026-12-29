@@ -25,6 +25,7 @@ TEMPLATES = {
 def decompose(goal, optimistic, likely, pessimistic, kind="auto"):
     if not goal.strip() or len(goal) > 80 or any(ord(c) < 32 for c in goal):
         raise ValueError("Use a printable goal of 1 to 80 characters")
+    goal = goal.strip()
     hours = (optimistic, likely, pessimistic)
     Task(goal, *hours).validate()
     if not 0 < likely <= pessimistic <= 1_000_000:
@@ -66,7 +67,13 @@ def money(value):
     return str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
-def validate(tasks):
+def valid_new_task_name(name):
+    return (isinstance(name, str) and 1 <= len(name) <= 120
+            and name == name.strip() and all(ord(c) >= 32 for c in name))
+
+
+def validate(tasks, *, saved=False):
+    # Keep legacy task keys intact: dependencies and recorded runs refer to them.
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 500:
         raise ValueError("Supply 1 to 500 tasks")
     result = []
@@ -78,8 +85,8 @@ def validate(tasks):
         except TypeError as exc:
             raise ValueError("Invalid task fields") from exc
         deps = task.dependencies
-        if (not isinstance(task.name, str) or task.name.strip() != task.name
-                or len(task.name) > 120 or not isinstance(deps, (tuple, list))
+        if (not isinstance(task.name, str) or (not saved and not valid_new_task_name(task.name))
+                or not isinstance(deps, (tuple, list))
                 or not all(isinstance(d, str) for d in deps) or len(set(deps)) != len(deps)):
             raise ValueError("Invalid task name or dependencies")
         values = (task.optimistic_hours, task.likely_hours, task.pessimistic_hours,
@@ -102,7 +109,7 @@ def project_plan(project, forecast_id, hourly_rate, currency, revised_tasks=None
     saved = store.get_forecast(project, forecast_id)
     if not saved:
         raise ValueError("Unknown project forecast")
-    originals = {t.name: t for t in validate(saved["tasks"])}
+    originals = {t.name: t for t in validate(saved["tasks"], saved=True)}
     tasks = list(originals.values()) if revised_tasks is None else validate(revised_tasks)
     with store._connect() as con:
         runs = con.execute(
