@@ -3,7 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Run the same gates for fixes stacked on the 0.19 integration branch.
+    branches: [main, feat/timez-019-operations]
 permissions:
   contents: read
 jobs:
