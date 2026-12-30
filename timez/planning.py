@@ -72,7 +72,7 @@ def valid_new_task_name(name):
             and name == name.strip() and all(ord(c) >= 32 for c in name))
 
 
-def validate(tasks, *, saved=False):
+def validate(tasks, *, saved=False, existing_names=frozenset()):
     # Keep legacy task keys intact: dependencies and recorded runs refer to them.
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 500:
         raise ValueError("Supply 1 to 500 tasks")
@@ -85,7 +85,9 @@ def validate(tasks, *, saved=False):
         except TypeError as exc:
             raise ValueError("Invalid task fields") from exc
         deps = task.dependencies
-        if (not isinstance(task.name, str) or (not saved and not valid_new_task_name(task.name))
+        if (not isinstance(task.name, str)
+                or (not saved and task.name not in existing_names
+                    and not valid_new_task_name(task.name))
                 or not isinstance(deps, (tuple, list))
                 or not all(isinstance(d, str) for d in deps) or len(set(deps)) != len(deps)):
             raise ValueError("Invalid task name or dependencies")
@@ -110,7 +112,8 @@ def project_plan(project, forecast_id, hourly_rate, currency, revised_tasks=None
     if not saved:
         raise ValueError("Unknown project forecast")
     originals = {t.name: t for t in validate(saved["tasks"], saved=True)}
-    tasks = list(originals.values()) if revised_tasks is None else validate(revised_tasks)
+    tasks = (list(originals.values()) if revised_tasks is None
+             else validate(revised_tasks, existing_names=frozenset(originals)))
     with store._connect() as con:
         runs = con.execute(
             """SELECT r.run_id,r.task_name,r.status,e.payload_json

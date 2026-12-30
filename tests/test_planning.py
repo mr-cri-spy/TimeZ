@@ -85,3 +85,28 @@ class TestPlanning(unittest.TestCase):
         changed = [dict(self.tasks[0], likely_hours=1)] + self.tasks[1:]
         self.assertEqual(self.plan(changed)["tasks"][0]["status"], "changed")
         self.assertEqual(self.plan(self.tasks[:-1])["removed"], [self.tasks[-1]["name"]])
+
+    def test_revised_scope_preserves_existing_legacy_keys(self):
+        for name in ("old api ", "x" * 121):
+            with self.subTest(name=name):
+                tasks = [
+                    dict(name=name, optimistic_hours=1, likely_hours=2, pessimistic_hours=3),
+                    dict(name="dependent", optimistic_hours=1, likely_hours=1,
+                         pessimistic_hours=1, dependencies=[name]),
+                ]
+                fid = store.save_forecast("legacy", tasks, {})
+                run = store.claim_agent_task("legacy", fid, name, "dev", 30)["run_id"]
+                store.finish_agent_run(run, "completed")
+                revised = tasks + [
+                    dict(name="new task", optimistic_hours=1, likely_hours=1, pessimistic_hours=1,
+                         dependencies=[name]),
+                ]
+                plan = planning.project_plan("legacy", fid, 100, "INR", revised)
+                self.assertEqual(plan["tasks"][0],
+                                 dict(task=name, status="completed", remaining_hours=0))
+                self.assertEqual(plan["tasks"][-1]["status"], "added")
+                for invalid in ("another ", "y" * 121):
+                    with self.assertRaisesRegex(ValueError, "Invalid task name"):
+                        planning.project_plan("legacy", fid, 100, "INR",
+                                              tasks + [dict(revised[-1], name=invalid)])
+                self.assertEqual(store.get_forecast("legacy", fid)["tasks"], tasks)
