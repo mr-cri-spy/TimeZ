@@ -72,3 +72,49 @@ class TestOperations(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.import_project_history("bad", backup)
         self.assertIsNone(store.latest_forecast("bad"))
+
+    def test_usage_request_id_with_nul_on_legacy_sqlite(self):
+        # SQLite 3.40's json_extract truncates strings at embedded NUL.
+        # Emulate that extraction on newer SQLite to keep the regression portable.
+        import json
+        from unittest.mock import patch
+
+        connect = store._connect
+
+        def legacy_connect():
+            con = connect()
+            con.create_function(
+                "json_extract", 2,
+                lambda payload, path: json.loads(payload)["request_id"].split("\0", 1)[0],
+            )
+            return con
+
+        with patch.object(store, "_connect", legacy_connect):
+            self.check_usage_request_id_with_nul()
+
+    def test_usage_request_id_with_nul_on_native_sqlite(self):
+        self.check_usage_request_id_with_nul()
+
+    def check_usage_request_id_with_nul(self):
+        run = store.claim_agent_task("p", self.fid, "api", "B", 120)["run_id"]
+        payload = dict(model="demo", input_tokens=1000, output_tokens=500,
+                       input_per_million=2, output_per_million=4, currency="USD")
+
+        def record(request_id, **changes):
+            return store.record_agent_event(
+                run, "token_usage", dict(payload, request_id=request_id, **changes)
+            )
+
+        first = record("a\0b")
+        self.assertEqual(first, record("a\0b"))
+        with self.assertRaisesRegex(ValueError, "Conflicting usage"):
+            record("a\0b", input_tokens=1001)
+        prefix = record("a")
+        other = record("a\0c")
+        self.assertEqual(len({first["event_id"], prefix["event_id"], other["event_id"]}), 3)
+        self.assertEqual(prefix, record("a"))
+        self.assertEqual(other, record("a\0c"))
+        self.assertEqual(self.view()["usage"]["costs"], {"USD": "0.012"})
+        store.import_project_history("copy", store.project_history("p"))
+        copy = store.latest_forecast("copy")
+        self.assertEqual(operations.usage("copy", copy["id"])["requests"], 3)
