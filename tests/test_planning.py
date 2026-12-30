@@ -110,3 +110,32 @@ class TestPlanning(unittest.TestCase):
                         planning.project_plan("legacy", fid, 100, "INR",
                                               tasks + [dict(revised[-1], name=invalid)])
                 self.assertEqual(store.get_forecast("legacy", fid)["tasks"], tasks)
+
+    def test_dependency_reorder_does_not_restore_completed_effort(self):
+        def task(name, dependencies=()):
+            return dict(name=name, optimistic_hours=1, likely_hours=1, pessimistic_hours=1,
+                        dependencies=list(dependencies))
+
+        tasks = [task("A"), task("B"), task("C", ("A", "B"))]
+        fid = store.save_forecast("order", tasks, {})
+        rid = store.claim_agent_task("order", fid, "C", "dev", 30)["run_id"]
+        start = datetime.fromisoformat(store.get_agent_run_trace(rid)["started_at"])
+        with patch.object(store, "_now", return_value=(start + timedelta(minutes=10)).isoformat()):
+            store.finish_agent_run(rid, "completed")
+
+        def plan(scope):
+            return planning.project_plan("order", fid, 100, "USD", scope)
+
+        baseline = plan(tasks)
+        reordered = plan(tasks[:2] + [task("C", ("B", "A"))])
+        changed = plan(tasks[:2] + [task("C", ("A",))])
+        self.assertEqual(baseline["projected_cost"], "216.67")
+        self.assertEqual(reordered["projected_cost"], baseline["projected_cost"])
+        self.assertEqual(reordered["tasks"][-1],
+                         dict(task="C", status="completed", remaining_hours=0))
+        self.assertEqual(changed["projected_cost"], "316.67")
+        self.assertEqual(changed["tasks"][-1],
+                         dict(task="C", status="changed", remaining_hours=1))
+        longer = dict(task("C", ("B", "A")), pessimistic_hours=2)
+        self.assertEqual(plan(tasks[:2] + [longer])["tasks"][-1]["status"], "changed")
+        self.assertEqual(store.get_forecast("order", fid)["tasks"], tasks)

@@ -147,8 +147,12 @@ def project_plan(project, forecast_id, hourly_rate, currency, revised_tasks=None
     for task in tasks:
         status, live = latest.get(task.name, ("pending", {}))
         hours = expected(task)
-        if task != originals.get(task.name):
-            status = "changed" if task.name in originals else "added"
+        original = originals.get(task.name)
+        if original is None:
+            status = "added"
+        elif (set(task.dependencies) != set(original.dependencies)
+              or replace(task, dependencies=original.dependencies) != original):
+            status = "changed"
         elif status == "completed":
             hours = 0
         elif status == "running":
