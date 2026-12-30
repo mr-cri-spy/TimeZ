@@ -958,14 +958,22 @@ def record_agent_event(
             raise ValueError("Unknown agent run")
         if event_type == "token_usage":
             validate_usage(payload)
-            prior = con.execute(
+            request_id = payload["request_id"]
+            # Older SQLite JSON extraction truncates text at embedded NUL.
+            # Find either representation, then compare the full decoded ID so
+            # existing histories remain readable without prefix collisions.
+            candidates = con.execute(
                 """SELECT event_id,payload_json,occurred_at FROM agent_events
                    WHERE run_id=? AND event_type='token_usage'
-                   AND json_extract(payload_json,'$.request_id')=?""",
-                (run_id, payload["request_id"]),
-            ).fetchone()
-            if prior:
-                if json.loads(prior["payload_json"]) != payload:
+                   AND json_extract(payload_json,'$.request_id') IN (?,?)
+                   ORDER BY event_id""",
+                (run_id, request_id, request_id.split("\0", 1)[0]),
+            )
+            for prior in candidates:
+                previous = json.loads(prior["payload_json"])
+                if previous["request_id"] != request_id:
+                    continue
+                if previous != payload:
                     raise ValueError("Conflicting usage for this request")
                 return dict(event_id=prior["event_id"], run_id=run_id,
                             occurred_at=prior["occurred_at"])
