@@ -1112,8 +1112,19 @@ def remaining_time(run_id: str) -> dict[str, Any]:
             raise ValueError("Unknown run or missing forecast")
         now = _now()
         if run["status"] != "running":
-            return dict(status=run["status"],
-                        remaining_seconds=0 if run["status"] == "completed" else None)
+            result = dict(status=run["status"],
+                          remaining_seconds=0 if run["status"] == "completed" else None)
+            # Read the terminal status and its recorded timing in the same snapshot.
+            finish = con.execute(
+                "SELECT payload_json FROM agent_events "
+                "WHERE run_id=? AND event_type='run_finished'",
+                (run_id,),
+            ).fetchone()
+            if finish:
+                timing = json.loads(finish["payload_json"]).get("timing")
+                if isinstance(timing, dict):
+                    result["timing"] = timing
+            return result
         if not run["lease_until"] or datetime.fromisoformat(run["lease_until"]) <= (
             datetime.fromisoformat(now)
         ):

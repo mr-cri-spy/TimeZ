@@ -131,6 +131,10 @@ def project_plan(project, forecast_id, hourly_rate, currency, revised_tasks=None
         if status == "running":
             live = store.remaining_time(run_id)
             timing = live.get("timing", {})
+            # A run may have finished since the initial SELECT. Use its newer
+            # persisted status together with the corresponding terminal timing.
+            if live["status"] in {"completed", "failed", "cancelled", "interrupted"}:
+                status = live["status"]
         elif payload:
             timing = json.loads(payload).get("timing", {})
         seconds = timing.get("active_seconds") if isinstance(timing, dict) else None
