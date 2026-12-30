@@ -139,3 +139,38 @@ class TestPlanning(unittest.TestCase):
         longer = dict(task("C", ("B", "A")), pessimistic_hours=2)
         self.assertEqual(plan(tasks[:2] + [longer])["tasks"][-1]["status"], "changed")
         self.assertEqual(store.get_forecast("order", fid)["tasks"], tasks)
+
+    def test_finish_during_live_read_has_consistent_status_and_cost(self):
+        for status, missing, row_status, remaining, cost in [
+            ("completed", False, "completed", 0, "16.67"),
+            ("failed", False, "failed_retry", 1, "116.67"),
+            ("completed", True, "completed", 0, None),
+        ]:
+            with self.subTest(status=status, missing=missing):
+                task = dict(name="work", optimistic_hours=1, likely_hours=1, pessimistic_hours=1)
+                fid = store.save_forecast("race", [task], {})
+                rid = store.claim_agent_task("race", fid, "work", "dev", 30)["run_id"]
+                start = datetime.fromisoformat(store.get_agent_run_trace(rid)["started_at"])
+                read = store.remaining_time
+
+                def finish_then_read(run_id):
+                    if missing:
+                        with patch.object(store, "_now", return_value=(
+                            start + timedelta(minutes=5)
+                        ).isoformat()):
+                            store.record_agent_event(run_id, "wait_started", {})
+                    with patch.object(store, "_now", return_value=(
+                        start + timedelta(minutes=10)
+                    ).isoformat()):
+                        store.finish_agent_run(run_id, status)
+                    return read(run_id)
+
+                with patch.object(store, "remaining_time", side_effect=finish_then_read):
+                    first = planning.project_plan("race", fid, 100, "USD")
+                second = planning.project_plan("race", fid, 100, "USD")
+                self.assertEqual(first, second)
+                self.assertEqual(first["tasks"],
+                                 [dict(task="work", status=row_status, remaining_hours=remaining)])
+                self.assertEqual(first["projected_cost"], cost)
+                self.assertEqual(first["unmeasured_attempts"], int(missing))
+                self.assertAlmostEqual(first["failed_hours"], 1 / 6 if status == "failed" else 0)
