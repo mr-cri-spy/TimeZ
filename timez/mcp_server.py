@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from timez.estimator import Task, estimate
 from timez.calibration import evaluate_calibration
 from timez.scheduler import schedule as schedule_tasks
-from timez import insights, repository, store
+from timez import insights, operations, planning, repository, store
 
 mcp = FastMCP("TimeZ Agent Intelligence")
 
@@ -31,8 +31,11 @@ def _tasks_from_json(tasks_json: str) -> tuple[list[dict[str, Any]], list[Task]]
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("Each task must be a JSON object")
+        name = item.get("name")
+        if not planning.valid_new_task_name(name):
+            raise ValueError("Task name must be 1-120 printable characters without edge spaces")
         task = Task(
-            name=str(item.get("name", "")),
+            name=name,
             optimistic_hours=float(item["optimistic_hours"]),
             likely_hours=float(item["likely_hours"]),
             pessimistic_hours=float(item["pessimistic_hours"]),
@@ -74,12 +77,12 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
                             forecast_id: int | None = None) -> dict[str, Any]:
     """Record observed effort for a completed or partially completed task.
 
-    Pass the original forecast_id for comparisons. Omitted IDs remain unlinked.
+    Pass the original forecast_id and exact saved task_name for comparisons.
+    Omitted IDs remain unlinked.
     Use evidence_ref for a commit, PR, issue, time log, or other verifiable reference.
     Do not include credentials, secrets, or personal data in notes.
     """
     project_id = _identifier(project_id, "project_id")
-    task_name = _identifier(task_name, "task_name")
     if not isfinite(actual_hours) or actual_hours < 0 or actual_hours > 1_000_000:
         raise ValueError("actual_hours must be finite and between 0 and 1,000,000")
     if len(evidence_ref) > 500 or len(notes) > 2000:
@@ -88,6 +91,17 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
             isinstance(forecast_id, bool) or not isinstance(forecast_id, int)
             or forecast_id < 1):
         raise ValueError("forecast_id must be a positive integer")
+    if forecast_id is None:
+        task_name = _identifier(task_name, "task_name")
+    else:
+        forecast = store.get_forecast(project_id, forecast_id)
+        if forecast is None:
+            raise ValueError("forecast_id must identify a forecast in this project")
+        # Do not trim old forecast keys into a different task. Linked actuals
+        # must be attributable to one exact saved task.
+        if (not isinstance(task_name, str) or not task_name.strip()
+                or task_name not in {task.get("name") for task in forecast["tasks"]}):
+            raise ValueError("task_name must exist in the selected forecast")
     record_id = store.record_actual(
         project_id, task_name, actual_hours, evidence_ref or None, notes or None,
         forecast_id=forecast_id,
@@ -230,11 +244,15 @@ def claim_agent_task(project_id: str, forecast_id: int, task_name: str,
                      agent_name: str, lease_minutes: int = 30) -> dict[str, Any]:
     """Atomically claim a forecast task for one agent and create a trace run.
 
+    Pass task_name exactly as stored in the selected forecast.
     A second agent cannot claim the same task while the current lease is active.
     Leases expire automatically; use renew_agent_task_claim to extend the lease.
     """
     project_id = _identifier(project_id, "project_id")
-    task_name = _identifier(task_name, "task_name")
+    # A claim references an existing forecast key, not a new name. The store
+    # checks exact membership and must not receive a trimmed or renamed key.
+    if not isinstance(task_name, str) or not task_name.strip():
+        raise ValueError("task_name must be a nonempty saved task name")
     agent_name = _identifier(agent_name, "agent_name")
     if isinstance(forecast_id, bool) or not isinstance(forecast_id, int) or forecast_id < 1:
         raise ValueError("forecast_id must be a positive integer")
@@ -336,6 +354,48 @@ def estimate_similar_tasks(project_id: str, task_name: str, agent_name: str,
     return insights.similar(_identifier(project_id, "project_id"),
                             _identifier(task_name, "task_name"),
                             _identifier(agent_name, "agent_name"), pert_hours)
+
+
+@mcp.tool()
+def decompose_task(goal: str, optimistic_hours: float, likely_hours: float,
+                   pessimistic_hours: float, kind: str = "auto") -> dict[str, Any]:
+    """Split effort into dependent phases for a feature, bug or migration. Review before saving."""
+    return planning.decompose(goal, optimistic_hours, likely_hours, pessimistic_hours, kind)
+
+
+@mcp.tool()
+def agent_profile(project_id: str, agent_name: str) -> dict[str, Any]:
+    """Return project-specific run counts, measured time and forecast errors for one agent."""
+    return planning.profile(_identifier(project_id, "project_id"),
+                            _identifier(agent_name, "agent_name"))
+
+
+@mcp.tool()
+def execution_plan(project_id: str, forecast_id: int, hourly_rate: float, currency: str,
+                   revised_tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Recalculate time and cost. Optional full replacement scope is a read-only preview."""
+    return planning.project_plan(_identifier(project_id, "project_id"), forecast_id,
+                                 hourly_rate, currency, revised_tasks)
+
+
+@mcp.tool()
+def record_token_usage(run_id: str, request_id: str, model: str, input_tokens: int,
+                       output_tokens: int, input_per_million: float,
+                       output_per_million: float, currency: str) -> dict[str, Any]:
+    """Record a request once per running task. Supply actual token counts and unit prices."""
+    payload = dict(request_id=_identifier(request_id, "request_id"),
+                   model=_identifier(model, "model"), input_tokens=input_tokens,
+                   output_tokens=output_tokens, input_per_million=input_per_million,
+                   output_per_million=output_per_million, currency=currency)
+    return store.record_agent_event(_identifier(run_id, "run_id"), "token_usage", payload)
+
+
+@mcp.tool()
+def execution_dashboard(project_id: str, forecast_id: int, agents: list[str],
+                        hourly_rate: float, currency: str, deadline: str) -> dict[str, Any]:
+    """Suggest agent assignments and deadline risk. Use ISO 8601 with an explicit UTC offset."""
+    return operations.overview(_identifier(project_id, "project_id"), forecast_id,
+                               agents, hourly_rate, currency, deadline)
 
 
 if __name__ == "__main__":
