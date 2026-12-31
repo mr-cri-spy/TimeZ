@@ -181,3 +181,33 @@ def test_mcp_claim_preserves_distinct_legacy_task_keys(tmp_path, monkeypatch):
     for invalid in (tasks[1], tasks[2]):
         with pytest.raises(ValueError, match="1-120 printable"):
             mcp_server.schedule_project("new", json.dumps([invalid]))
+
+
+def test_linked_actuals_keep_exact_saved_task_names(tmp_path, monkeypatch):
+    from timez import store
+
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path))
+    names = ["api", "api ", "x" * 121]
+    tasks = [dict(name=name, optimistic_hours=1, likely_hours=2, pessimistic_hours=3)
+             for name in names]
+    fid = store.save_forecast("legacy", tasks, {})
+    second = store.save_forecast("legacy", tasks, {})
+    for name, hours in zip(names, (1, 4, 5)):
+        result = mcp_server.record_execution_actual(
+            "legacy", name, hours, evidence_ref="test", forecast_id=fid
+        )
+        assert result["task_name"] == name
+    compared = mcp_server.compare_forecast_actual("legacy", fid)
+    assert {row["task_name"]: row["actual_hours"] for row in compared["tasks"]} == {
+        "api": 1, "api ": 4, names[2]: 5
+    }
+    assert mcp_server.compare_forecast_actual("legacy", second)["actual_task_count"] == 0
+    for unknown in (" api", "api  ", "unknown", ""):
+        with pytest.raises(ValueError, match="task_name must exist"):
+            mcp_server.record_execution_actual("legacy", unknown, 100, forecast_id=fid)
+    with pytest.raises(ValueError, match="forecast_id must identify"):
+        mcp_server.record_execution_actual("other", "api", 100, forecast_id=fid)
+    assert len(store.project_history("legacy")["actuals"]) == 3
+    unlinked = mcp_server.record_execution_actual("legacy", " api ", 7)
+    assert unlinked["task_name"] == "api" and unlinked["forecast_id"] is None
+    assert mcp_server.compare_forecast_actual("legacy", fid)["tasks"] == compared["tasks"]
