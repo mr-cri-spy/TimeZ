@@ -233,11 +233,15 @@ def claim_agent_task(project_id: str, forecast_id: int, task_name: str,
                      agent_name: str, lease_minutes: int = 30) -> dict[str, Any]:
     """Atomically claim a forecast task for one agent and create a trace run.
 
+    Pass task_name exactly as stored in the selected forecast.
     A second agent cannot claim the same task while the current lease is active.
     Leases expire automatically; use renew_agent_task_claim to extend the lease.
     """
     project_id = _identifier(project_id, "project_id")
-    task_name = _identifier(task_name, "task_name")
+    # A claim references an existing forecast key, not a new name. The store
+    # checks exact membership and must not receive a trimmed or renamed key.
+    if not isinstance(task_name, str) or not task_name.strip():
+        raise ValueError("task_name must be a nonempty saved task name")
     agent_name = _identifier(agent_name, "agent_name")
     if isinstance(forecast_id, bool) or not isinstance(forecast_id, int) or forecast_id < 1:
         raise ValueError("forecast_id must be a positive integer")
