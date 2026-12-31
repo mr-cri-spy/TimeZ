@@ -144,7 +144,7 @@ def test_legacy_task_names_are_read_without_renaming(tmp_path, monkeypatch, name
     mcp_server.schedule_project("boundary", json.dumps([tasks[0]]))
     tasks[0]["name"] = name
     fid = store.save_forecast("legacy", tasks, {})
-    run = store.claim_agent_task("legacy", fid, name, "agent", 30)["run_id"]
+    run = mcp_server.claim_agent_task("legacy", fid, name, "agent")["run_id"]
     store.finish_agent_run(run, "completed")
     result = mcp_server.execution_dashboard(
         "legacy", fid, ["agent"], 10, "USD", "2099-01-01T00:00:00+00:00"
@@ -153,3 +153,31 @@ def test_legacy_task_names_are_read_without_renaming(tmp_path, monkeypatch, name
         "task": name, "status": "completed", "remaining_hours": 0
     }
     assert store.get_forecast("legacy", fid)["tasks"] == tasks
+
+
+def test_mcp_claim_preserves_distinct_legacy_task_keys(tmp_path, monkeypatch):
+    from timez import store
+
+    monkeypatch.setenv("TIMEZ_DATA_DIR", str(tmp_path))
+    names = ["api", "api ", "x" * 121]
+    tasks = [dict(name=name, optimistic_hours=1, likely_hours=2, pessimistic_hours=3)
+             for name in names]
+    fid = store.save_forecast("legacy", tasks, {})
+    trailing = mcp_server.claim_agent_task("legacy", fid, "api ", "agent-a")
+    assert trailing["claimed"] and trailing["task_name"] == "api "
+    normal = mcp_server.claim_agent_task("legacy", fid, "api", "agent-b")
+    assert normal["claimed"] and normal["task_name"] == "api"
+    long_name = mcp_server.claim_agent_task("legacy", fid, names[2], "agent-c")
+    assert long_name["claimed"] and long_name["task_name"] == names[2]
+    assert len({trailing["run_id"], normal["run_id"], long_name["run_id"]}) == 3
+    duplicate = mcp_server.claim_agent_task("legacy", fid, "api ", "agent-d")
+    assert not duplicate["claimed"] and duplicate["run_id"] == trailing["run_id"]
+    assert {run["run_id"]: run["task_name"] for run in store.list_agent_runs("legacy")} == {
+        trailing["run_id"]: "api ", normal["run_id"]: "api", long_name["run_id"]: names[2]
+    }
+    for missing in (" api", "api  ", "unknown", ""):
+        with pytest.raises(ValueError):
+            mcp_server.claim_agent_task("legacy", fid, missing, "agent")
+    for invalid in (tasks[1], tasks[2]):
+        with pytest.raises(ValueError, match="1-120 printable"):
+            mcp_server.schedule_project("new", json.dumps([invalid]))
