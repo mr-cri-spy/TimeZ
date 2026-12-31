@@ -77,12 +77,12 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
                             forecast_id: int | None = None) -> dict[str, Any]:
     """Record observed effort for a completed or partially completed task.
 
-    Pass the original forecast_id for comparisons. Omitted IDs remain unlinked.
+    Pass the original forecast_id and exact saved task_name for comparisons.
+    Omitted IDs remain unlinked.
     Use evidence_ref for a commit, PR, issue, time log, or other verifiable reference.
     Do not include credentials, secrets, or personal data in notes.
     """
     project_id = _identifier(project_id, "project_id")
-    task_name = _identifier(task_name, "task_name")
     if not isfinite(actual_hours) or actual_hours < 0 or actual_hours > 1_000_000:
         raise ValueError("actual_hours must be finite and between 0 and 1,000,000")
     if len(evidence_ref) > 500 or len(notes) > 2000:
@@ -91,6 +91,17 @@ def record_execution_actual(project_id: str, task_name: str, actual_hours: float
             isinstance(forecast_id, bool) or not isinstance(forecast_id, int)
             or forecast_id < 1):
         raise ValueError("forecast_id must be a positive integer")
+    if forecast_id is None:
+        task_name = _identifier(task_name, "task_name")
+    else:
+        forecast = store.get_forecast(project_id, forecast_id)
+        if forecast is None:
+            raise ValueError("forecast_id must identify a forecast in this project")
+        # Do not trim old forecast keys into a different task. Linked actuals
+        # must be attributable to one exact saved task.
+        if (not isinstance(task_name, str) or not task_name.strip()
+                or task_name not in {task.get("name") for task in forecast["tasks"]}):
+            raise ValueError("task_name must exist in the selected forecast")
     record_id = store.record_actual(
         project_id, task_name, actual_hours, evidence_ref or None, notes or None,
         forecast_id=forecast_id,
